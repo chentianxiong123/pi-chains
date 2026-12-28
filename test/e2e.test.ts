@@ -86,7 +86,6 @@ describe("E2E：真 pi + 假供应商", () => {
 				"--print",
 				"--no-extensions",
 				"-e", `${REPO}/extensions/pi-resilience.ts`,
-				"-e", `${REPO}/extensions/pi-notify.ts`,
 				"Reply with exactly: PONG",
 			],
 			{ env, stdio: ["ignore", "pipe", "pipe"] },

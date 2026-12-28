@@ -25,8 +25,7 @@
   },
   "pi": {
     "extensions": [
-      "./extensions/pi-resilience.ts",
-      "./extensions/pi-notify.ts"
+      "./extensions/pi-resilience.ts"
     ]
   },
   "peerDependencies": {

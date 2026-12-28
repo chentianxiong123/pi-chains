@@ -31,7 +31,7 @@
 | `maxTotalWaitMs` | 砍（默认 0 不限） |
 | `retry.maxAttempts: 40` | 降为 **10** |
 | `breaker.failureThreshold: 1` | 升为 **3**（一次抖动就熔断主模型太激进） |
-| pi-notify | **独立插件，不打包进本重构**；若保留需修 stdout 污染（改 stderr） |
+| pi-notify | **已砍**（桌面通知意义不大，且写 stdout 污染 `--mode json`） |
 | 统计计数 | 保留最小集（attempts/recovered/failedOver），够调试即可 |
 
 ## 先修的正确性 bug
@@ -42,7 +42,6 @@
    分类器拿不到权威状态码、`matchStatus`/`respectRetryAfter` 失效。
    修法：`produce: (opts) => origStream.call(base, model, context, opts)`，
    `tryCandidate` 调 `produce(attemptOptions)`。
-2. **pi-notify 写 stdout** → `--mode json` 污染（若保留则改 stderr）。
 3. `effectiveMax` 在分类器收紧 `attemptMax` 之前捕获（off-by-one，低危）。
 
 ## 配置目标形态
