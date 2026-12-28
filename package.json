@@ -1,9 +1,9 @@
 {
   "name": "pi-retry-kit",
   "private": false,
-  "version": "0.7.3",
+  "version": "0.8.0",
   "type": "module",
-  "description": "Resilience plugin for pi: silent unconditional retry + first-token watchdog + circuit breaker / auto model failover, in one request-layer wrapper. No messages injected, no reliance on pi built-in retry.",
+  "description": "pi-try: virtual-model fallback chains + request-layer retries + TTFT watchdog + model cooling/cooldown, with single-line status and chain widget.",
   "keywords": [
     "pi-package",
     "retry",

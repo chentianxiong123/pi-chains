@@ -1,11 +1,6 @@
 /**
- * test/fake-stream.ts —— 可控 AssistantMessageEventStream（单元层用）
- *
- * 让 executor 的 tryCandidate / resilienceStream 能在**没有真实 provider**的情况下，
- * 按脚本依次产出事件：error(5xx) / 超时 / 空响应 / 成功文本。用于单测重试/看门狗/熔断逻辑。
- * 全部 type-only import（bun test 直接跑，不需要 pi-ai 运行时）。
+ * test/fake-stream.ts —— 可控 AssistantMessageEventStream（单元层用，全部假流）
  */
-
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 
 export const zeroUsage = {
@@ -22,18 +17,20 @@ export function startEvent(): AssistantMessageEvent {
 	return { type: "start" } as AssistantMessageEvent;
 }
 
-/** 有内容的文本增量（isContentEvent 判定为内容） */
 export function textDelta(text: string): AssistantMessageEvent {
 	return { type: "text_delta", delta: text } as AssistantMessageEvent;
 }
 
-/** 空文本增量（isContentEvent 判定为「非内容」，会进 prelude 缓冲） */
-export function emptyTextDelta(): AssistantMessageEvent {
-	return { type: "text_delta", delta: "" } as AssistantMessageEvent;
-}
-
 export function doneEvent(): AssistantMessageEvent {
-	return { type: "done" } as AssistantMessageEvent;
+	return {
+		type: "done",
+		message: {
+			role: "assistant",
+			stopReason: "stop",
+			content: [],
+			usage: zeroUsage,
+		},
+	} as unknown as AssistantMessageEvent;
 }
 
 export function errorEvent(message: string): AssistantMessageEvent {
@@ -50,21 +47,48 @@ export function errorEvent(message: string): AssistantMessageEvent {
 	} as AssistantMessageEvent;
 }
 
-export function thinkingDelta(text: string): AssistantMessageEvent {
-	return { type: "thinking_delta", delta: text } as AssistantMessageEvent;
-}
-
-/** 脚本流：按数组顺序依次 yield 事件 */
 export function scriptStream(events: AssistantMessageEvent[]): AsyncIterable<AssistantMessageEvent> {
 	return (async function* () {
 		for (const e of events) yield e;
 	})();
 }
 
-/** 便捷脚本：先 N 次失败（error），最后成功（文本+done） */
 export function failThenSuccess(failCount: number, errMsg = "HTTP 500", okText = "PONG"): AssistantMessageEvent[] {
 	const evs: AssistantMessageEvent[] = [];
 	for (let i = 0; i < failCount; i++) evs.push(errorEvent(errMsg));
 	evs.push(textDelta(okText), doneEvent());
 	return evs;
+}
+
+export interface TimedStep {
+	delayMs?: number;
+	event?: AssistantMessageEvent;
+}
+
+/** 按时间步进产出事件；若 signal aborted 立即 reject AbortError（模拟真实 HTTP stream 中断） */
+export function timedStream(steps: TimedStep[], signal?: AbortSignal): AsyncIterable<AssistantMessageEvent> {
+	return (async function* () {
+		for (const step of steps) {
+			if (step.delayMs && step.delayMs > 0) {
+				await new Promise<void>((resolve, reject) => {
+					if (signal?.aborted) { reject(new Error("AbortError: operation was aborted")); return; }
+					const t = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, step.delayMs);
+					const onAbort = () => { clearTimeout(t); reject(new Error("AbortError: operation was aborted")); };
+					signal?.addEventListener("abort", onAbort, { once: true });
+				});
+			}
+			if (signal?.aborted) throw new Error("AbortError: operation was aborted");
+			if (step.event) yield step.event;
+		}
+	})();
+}
+
+/** 永不主动产出，仅在 signal aborted 时 reject（模拟卡死请求） */
+export function hangingStream(signal?: AbortSignal): AsyncIterable<AssistantMessageEvent> {
+	return (async function* () {
+		await new Promise<void>((_resolve, reject) => {
+			if (signal?.aborted) { reject(new Error("AbortError: operation was aborted")); return; }
+			signal?.addEventListener("abort", () => reject(new Error("AbortError: operation was aborted")), { once: true });
+		});
+	})();
 }

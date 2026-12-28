@@ -1,167 +1,260 @@
 /**
- * test/executor.test.ts —— 执行层单测（用 fake-stream，无 pi、无网络）
- * 覆盖 tryCandidate 的重试/看门狗/空响应/非可重试/耗尽 + resilienceStream 级联。
+ * test/executor.test.ts —— 执行层单测（全部假流，无 pi、无网络）
  */
 import { describe, expect, test } from "bun:test";
-import { createExecutor } from "../lib/executor.js";
-import { createReliability } from "../lib/reliability.js";
-import { createFooter } from "../lib/present.js";
-import { DEFAULT_CONFIG } from "../lib/config.js";
-import { scriptStream, failThenSuccess, errorEvent, doneEvent, textDelta } from "./fake-stream.js";
+import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
+import { createHealth } from "../lib/health.js";
+import { DEFAULT_CONFIG, type ResilienceConfig } from "../lib/config.js";
+import type { Presenter } from "../lib/present.js";
+import {
+	scriptStream,
+	failThenSuccess,
+	errorEvent,
+	doneEvent,
+	textDelta,
+	timedStream,
+	hangingStream,
+} from "./fake-stream.js";
 
-/** 测试用零退避 config（重试等待立即返回，避免单测超时） */
-function fastConfig() {
+function fastConfig(overrides: Partial<ResilienceConfig> = {}): ResilienceConfig {
 	return {
 		...DEFAULT_CONFIG,
-		retry: {
-			...DEFAULT_CONFIG.retry,
-			backoff: { baseDelayMs: 0, maxDelayMs: 0, multiplier: 1, jitter: 0 },
-		},
+		retry: { maxAttempts: 3, backoff: { baseDelayMs: 0, maxDelayMs: 0, multiplier: 1, jitter: 0 } },
+		ttft: { firstTokenTimeoutMs: 0 },
+		cooling: { cooldownMs: 60_000 },
+		...overrides,
 	};
 }
 
-function setup() {
-	const config = fastConfig();
-	const stats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
-	const reliability = createReliability(config);
-	const footer = createFooter(config, reliability);
-	const origStreams = new Map();
-	const ex = createExecutor({ config, reliability, footer, stats, origStreams });
-	return { config, stats, reliability, footer, ex };
+function fakePresenter(): Presenter & { events: any[] } {
+	const events: any[] = [];
+	return {
+		events,
+		attach() {},
+		setSelection() {},
+		update(_ctx: any, data: any) { events.push(["update", data]); },
+		setWorking(_ctx: any, msg?: string) { events.push(["working", msg]); },
+		announce(kind: any, label: any, attempts?: any) { events.push(["announce", kind, label, attempts]); },
+		dispose() {},
+	} as any;
 }
 
-/** 收集 out（push/end 的假 AssistantMessageEventStream） */
+function setup(config = fastConfig()) {
+	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
+	const health = createHealth(config.cooling.cooldownMs);
+	const presenter = fakePresenter();
+	const executor = createExecutor({ config, health, presenter, stats });
+	return { config, stats, health, presenter, executor };
+}
+
 function makeOut() {
 	const evs: any[] = [];
 	return {
 		evs,
 		push: (e: any) => evs.push(e),
 		end: () => {},
-		[Symbol.asyncIterator]() {
-			return (async function* () {
-				for (const e of evs) yield e;
-			})();
-		},
 	} as any;
 }
 
-const model = { provider: "cpa", id: "m1" };
+const M1: ModelRef = { provider: "cpa", id: "m1" };
+const M2: ModelRef = { provider: "cpa", id: "m2" };
 
-describe("tryCandidate：重试 + 看门狗", () => {
-	test("失败2次后成功 → retried=2 recovered=1，成功文本放行", async () => {
-		const { ex, stats } = setup();
+describe("tryCandidate：单模型内重试 + 看门狗", () => {
+	test("失败 2 次后成功 → retried=2，文本放行", async () => {
+		const { executor, stats } = setup();
 		const out = makeOut();
-		// 跨尝试计数：第 1、2 次 produce 返回 error，第 3 次返回成功
 		let call = 0;
-		const res = await ex.tryCandidate(
+		const res = await executor.tryCandidate(
 			() => {
 				call++;
-				return call <= 2 ? scriptStream([errorEvent("HTTP 500")]) : scriptStream(failThenSuccess(0, "HTTP 500", "PONG"));
+				return scriptStream(call <= 2 ? [errorEvent("HTTP 500")] : failThenSuccess(0, "HTTP 500", "PONG")) as any;
 			},
-			model,
-			undefined,
-			out,
-			{},
-			5,
+			M1, undefined, out, {}, 5,
 		);
 		expect(res.status).toBe("success");
 		expect(stats.retried).toBe(2);
-		expect(stats.recovered).toBe(1);
-		expect(out.evs.some((e: any) => e.type === "text_delta" && e.delta === "PONG")).toBe(true);
+		expect(out.evs.some((e) => e.type === "text_delta" && e.delta === "PONG")).toBe(true);
 	});
 
-	test("重试耗尽 → exhausted（判死刑）", async () => {
-		const { ex, stats } = setup();
-		const out = makeOut();
-		const res = await ex.tryCandidate(() => scriptStream([errorEvent("HTTP 500")]), model, undefined, out, {}, 3);
+	test("重试耗尽 → exhausted", async () => {
+		const { executor, stats } = setup();
+		const res = await executor.tryCandidate(
+			() => scriptStream([errorEvent("HTTP 500")]) as any,
+			M1, undefined, makeOut(), {}, 3,
+		);
 		expect(res.status).toBe("exhausted");
-		expect(stats.retried).toBe(2); // 3 次尝试，重试 2 次
+		expect(stats.attempts).toBe(3);
+		expect(stats.retried).toBe(2);
 	});
 
-	test("非可重试（鉴权类）→ nonRetryable，不重试", async () => {
-		const { ex, stats } = setup();
-		const out = makeOut();
-		const res = await ex.tryCandidate(() => scriptStream([errorEvent("Invalid API key")]), model, undefined, out, {}, 5);
+	test("非可重试（401）→ 立即 nonRetryable，不重试", async () => {
+		const { executor, stats } = setup();
+		const res = await executor.tryCandidate(
+			() => scriptStream([errorEvent("Invalid API key")]) as any,
+			M1, undefined, makeOut(), {}, 5,
+		);
 		expect(res.status).toBe("nonRetryable");
+		expect((res as any).kind).toBe("auth");
+		expect(stats.attempts).toBe(1);
 		expect(stats.retried).toBe(0);
 	});
 
-	test("空响应（done 无内容）+ retryOnEmpty → 重试", async () => {
-		const { ex, stats } = setup();
-		const out = makeOut();
-		// 每次 produce 都只给 done（无内容）→ emptyFired → 重试，直到 maxAttempts
-		const res = await ex.tryCandidate(() => scriptStream([doneEvent()]), model, undefined, out, {}, 3);
+	test("空响应（done 无内容）→ 重试直到耗尽", async () => {
+		const { executor, stats } = setup();
+		const res = await executor.tryCandidate(
+			() => scriptStream([doneEvent()]) as any,
+			M1, undefined, makeOut(), {}, 3,
+		);
 		expect(res.status).toBe("exhausted");
-		expect(stats.retried).toBeGreaterThan(0);
+		expect((res as any).error).toBe("空响应");
+		expect(stats.attempts).toBe(3);
 	});
 
-	test("首字看门狗：超时后重试（短 ttft）", async () => {
-		const cfg = { ...fastConfig(), ttft: { ...DEFAULT_CONFIG.ttft, enabled: true, firstTokenTimeoutMs: 10, retryOnEmpty: false } };
-		const stats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
-		const reliability = createReliability(cfg);
-		const footer = createFooter(cfg, reliability);
-		const ex = createExecutor({ config: cfg, reliability, footer, stats, origStreams: new Map() });
-		const out = makeOut();
-		// produce：先挂起（不产出，触发超时），再成功
+	test("首字看门狗：卡死不吐字 → abort 并重试", async () => {
+		const cfg = fastConfig({ ttft: { firstTokenTimeoutMs: 10 } });
+		const { executor, stats } = setup(cfg);
 		let call = 0;
-		const res = await ex.tryCandidate(
-			() => {
+		const res = await executor.tryCandidate(
+			(opts) => {
 				call++;
-				if (call === 1) return scriptStream([]); // 空流 → 超时
-				return scriptStream(failThenSuccess(0, "HTTP 500", "PONG"));
+				return (call === 1 ? hangingStream(opts?.signal) : scriptStream(failThenSuccess(0, "", "OK"))) as any;
 			},
-			model,
-			undefined,
-			out,
-			{},
-			3,
+			M1, undefined, makeOut(), {}, 2,
 		);
 		expect(res.status).toBe("success");
-		expect(stats.retried).toBeGreaterThanOrEqual(1);
+		expect(stats.attempts).toBe(2);
+		expect((res as any).attempts).toBe(2);
+	});
+
+	test("回归：首字到达后停表，正常长流不被看门狗砍（>ttft 时长）", async () => {
+		const cfg = fastConfig({ ttft: { firstTokenTimeoutMs: 10 } });
+		const { executor } = setup(cfg);
+		const out = makeOut();
+		const res = await executor.tryCandidate(
+			(opts) => timedStream([
+				{ event: textDelta("A") },
+				{ delayMs: 40, event: doneEvent() },
+			], opts?.signal) as any,
+			M1, undefined, out, {}, 1,
+		);
+		expect(res.status).toBe("success");
+		expect(out.evs.some((e) => e.type === "text_delta" && e.delta === "A")).toBe(true);
+	});
+
+	test("已产出内容后出错 → committed，不重试", async () => {
+		const { executor, stats } = setup();
+		const out = makeOut();
+		const res = await executor.tryCandidate(
+			() => scriptStream([textDelta("PART"), errorEvent("HTTP 500")]) as any,
+			M1, undefined, out, {}, 5,
+		);
+		expect(res.status).toBe("committed");
+		expect(stats.attempts).toBe(1);
+		expect(stats.retried).toBe(0);
+	});
+
+	test("用户 abort → aborted，不重试不冷却", async () => {
+		const { executor, stats, health } = setup();
+		const ctrl = new AbortController();
+		ctrl.abort();
+		const res = await executor.tryCandidate(
+			() => scriptStream([errorEvent("HTTP 500")]) as any,
+			M1, { signal: ctrl.signal }, makeOut(), {}, 3,
+		);
+		expect(res.status).toBe("aborted");
+		expect(stats.attempts).toBe(1);
+		expect(stats.retried).toBe(0);
+		expect(health.isHealthy("cpa/m1")).toBe(true);
 	});
 });
 
-describe("resilienceStream：候选级联 + 熔断", () => {
-	test("主模型耗尽后切 fallback（buildCandidates 用 fake registry）", async () => {
-		const { ex, stats, reliability } = setup();
-		const out = makeOut();
-		// fake ctx.modelRegistry：find 返回模型，getProvider 返回带 stream 的 provider（fallback 用）
-		const produceByModel: Record<string, () => AsyncIterable<any>> = {
-			"primary-m": () => scriptStream([errorEvent("HTTP 500")]),
-			"fb-m": () => scriptStream(failThenSuccess(0, "HTTP 500", "FB_OK")),
-		};
-		const registry = {
-			find: (_p: string, m: string) => ({ provider: "cpa", id: m, name: m }),
-			getProvider: (p: string) => ({
-				provider: p,
-				name: p,
-				stream: (m: any) => produceByModel[m.id](),
-				streamSimple: (m: any) => produceByModel[m.id](),
-			}),
-		};
-		const ctx: any = { modelRegistry: registry };
-		// 候选：primary(失败) + fallback(成功)
-		// buildCandidates 从 config.primary/fallback.models 构造——用 DEFAULT_CONFIG 的 primary/fallback
-		// 但 DEFAULT_CONFIG.primary/fallback 可能未设，用 override
-		const cfg = {
-			...fastConfig(),
-			primary: { provider: "cpa", model: "primary-m" },
-			fallback: { provider: "cpa", model: "fb-m", maxAttempts: 3 },
-		};
-		const stats2 = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
-		const reliability2 = createReliability(cfg);
-		const footer = createFooter(cfg, reliability2);
-		const ex2 = createExecutor({ config: cfg, reliability: reliability2, footer, stats: stats2, origStreams: new Map() });
-		const stream = ex2.resilienceStream(
-			() => produceByModel["primary-m"](),
-			{ provider: "cpa", id: "primary-m" },
-			undefined as any,
-			undefined,
-			ctx,
-		);
+describe("resilienceStream：耗尽 → 冷却 → 链上切下一个", () => {
+	test("主模型 500×3 耗尽 → 冷却 → 切备，后备从第 1 次开始成功", async () => {
+		const { executor, stats, health, presenter } = setup();
+		const primaryCalls: number[] = [];
+		const fallbackCalls: number[] = [];
+		const stream = executor.resilienceStream({
+			produce: () => { primaryCalls.push(1); return scriptStream([errorEvent("HTTP 500")]) as any; },
+			model: M1,
+			candidates: [M1, M2],
+			chainId: "auto",
+			fallbackProduce: () => { fallbackCalls.push(1); return scriptStream(failThenSuccess(0, "", "FB_OK")) as any; },
+			context: undefined as any,
+			options: undefined,
+			ctx: {},
+		});
 		const evs: any[] = [];
 		for await (const e of stream) evs.push(e);
-		expect(stats2.failedOver).toBe(1);
 		expect(evs.some((e) => e.type === "text_delta" && e.delta === "FB_OK")).toBe(true);
+		expect(primaryCalls.length).toBe(3);
+		expect(fallbackCalls.length).toBe(1);
+		expect(stats.failedOver).toBe(1);
+		expect(stats.switched).toBe(1);
+		expect(health.isHealthy("cpa/m1")).toBe(false);
+		expect(presenter.events.some((e) => e[0] === "announce" && e[1] === "failover")).toBe(true);
+	});
+
+	test("链下游已在冷却 → 跳过并保留原因", async () => {
+		const { executor, health } = setup();
+		health.markCooling(M2, "cooled");
+		const stream = executor.resilienceStream({
+			produce: () => scriptStream([errorEvent("HTTP 500")]) as any,
+			model: M1,
+			candidates: [M1, M2],
+			chainId: "auto",
+			fallbackProduce: () => scriptStream(failThenSuccess(0, "", "NEVER")) as any,
+			context: undefined as any,
+			options: undefined,
+			ctx: {},
+		});
+		const evs: any[] = [];
+		for await (const e of stream) evs.push(e);
+		const err = evs.find((e) => e.type === "error");
+		expect(err).toBeTruthy();
+		expect(err.error.errorMessage).toContain("冷却中");
+		expect(err.error.errorMessage).toContain("cpa/m2");
+	});
+
+	test("全部耗尽 → 聚合错误含模型名、次数、分类", async () => {
+		const { executor } = setup();
+		const stream = executor.resilienceStream({
+			produce: () => scriptStream([errorEvent("HTTP 503")]) as any,
+			model: M1,
+			candidates: [M1],
+			chainId: "auto",
+			fallbackProduce: () => scriptStream([doneEvent()]) as any,
+			context: undefined as any,
+			options: undefined,
+			ctx: {},
+		});
+		const evs: any[] = [];
+		for await (const e of stream) evs.push(e);
+		const err = evs.find((e) => e.type === "error");
+		const msg = err.error.errorMessage;
+		expect(msg).toContain("cpa/m1");
+		expect(msg).toContain("503");
+		expect(msg).toContain("试 3 次");
+		expect(msg).toContain("[server]");
+	});
+
+	test("二次进入冷却中的主模型（route 仍选它）→ 跳过后备冷却后报原因", async () => {
+		const { executor, health } = setup();
+		health.markCooling(M1, "HTTP 500");
+		health.markCooling(M2, "HTTP 500");
+		let primaryCalls = 0;
+		const stream = executor.resilienceStream({
+			produce: () => { primaryCalls++; return scriptStream([errorEvent("HTTP 500")]) as any; },
+			model: M1,
+			candidates: [M1, M2],
+			chainId: "auto",
+			fallbackProduce: () => scriptStream(failThenSuccess(0, "", "NEVER")) as any,
+			context: undefined as any,
+			options: undefined,
+			ctx: {},
+		});
+		const evs: any[] = [];
+		for await (const e of stream) evs.push(e);
+		expect(primaryCalls).toBe(3); // 全冷却时第一个仍试一轮，避免死锁
+		expect(evs.find((e) => e.type === "error").error.errorMessage).toContain("cpa/m2: 冷却中");
 	});
 });

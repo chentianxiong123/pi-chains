@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type {
 	Api,
 	AssistantMessageEventStream,
@@ -6,149 +6,341 @@ import type {
 	StreamOptions,
 	TranscriptContext,
 } from "@earendil-works/pi-ai";
+import * as piAiRuntime from "@earendil-works/pi-ai";
 import { loadConfig } from "../lib/config.js";
-import { createReliability } from "../lib/reliability.js";
-import { createFooter } from "../lib/present.js";
-import { createExecutor } from "../lib/executor.js";
-import { keyOf, debug } from "../lib/core.js";
+import { createHealth } from "../lib/health.js";
+import { createPresenter } from "../lib/present.js";
+import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
+import { pickRouteModel } from "../lib/chains.js";
+import { debug, keyOf, parseModelRef } from "../lib/core.js";
 
 // ============================================================================
-// extensions/pi-try.ts —— 接入层（入口）
-// 职责：组装各层，并把插件接到 pi 上：
-//   wrapProvider  —— 包装 provider.stream / streamSimple（请求入口，接入层）
-//   route()        —— 虚拟模型选物理模型（路由层）
-//   事件           —— session_start / model_select / session_before_*（生命周期）
-//   /pi-try —— 状态命令（呈现）
-//
-// 分层：config(配置) / core(纯决策) / reliability(熔断决策) / executor(执行) /
-//       present(footer 呈现)。本文件只做组装和接入，不写业务逻辑。
-//
-// 核心承诺：无感、无缝。
-//   无感：包装 provider stream，内部重试/切换，从不 pi.sendMessage / 不注入消息、
-//         不依赖 pi 内置 retry，pi 和模型全程无感。
-//   无缝：切到备用模型时，把同一个 TranscriptContext（对话消息数组）传给备用
-//         provider.stream() —— 备用模型看到完整对话，接着写，用户毫无察觉。
-//         同时「内容前」事件（start 等）先缓冲，失败候选丢弃、成功候选才放行，
-//         避免重复 start / 失败候选污染输出流。
+// extensions/pi-try.ts —— 接入层
+//   - 虚拟模型 pi-try/<chain>：route() 选本次物理模型（健康 + 粘性）
+//   - 请求层自管重试（单模型内 → 耗尽冷却 → 链上下一个）
+//   - 底部一行 status + 回退链 widget + /pi-try 命令
+// 双运行时适配：
+//   - JS 版 pi（1.10）：provider 对象有 stream/streamSimple → 直接改 provider 对象
+//   - pi-rust（0.13）：getProvider 只给 id/name/auth，需用 registerProvider(api, streamSimple)
+//     覆盖该 API 的流实现，内部再调用内置 API（import 的 streamSimpleXxx）防止递归
 // ============================================================================
+
+const VIRTUAL_PROVIDER = "pi-try";
+
+/** pi-rust 内嵌 pi-ai 导出的内置流函数（按 api 名映射） */
+const BUILTIN_STREAM_EXPORT: Record<string, string> = {
+	"openai-completions": "streamSimpleOpenAICompletions",
+	"openai-responses": "streamSimpleOpenAIResponses",
+	"anthropic-messages": "streamSimpleAnthropic",
+	"azure-openai-responses": "streamSimpleAzureOpenAIResponses",
+	"openai-codex-responses": "streamSimpleOpenAICodexResponses",
+	"google-generative-ai": "streamSimpleGoogle",
+	"google-vertex": "streamSimpleGoogleVertex",
+	"mistral-conversations": "streamSimpleMistral",
+};
 
 export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
-	const wrappedProviders = new Set<string>();
-	/** 每个 provider 的原始 stream（包装前捕获），供 fallback 防递归 */
-	const origStreams = new Map<string, { stream?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream }>();
-	const stats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
+	if (!config.enabled) {
+		debug("pi-try disabled");
+		return;
+	}
 
-	const reliability = createReliability(config);
-	const footer = createFooter(config, reliability);
-	const executor = createExecutor({ config, reliability, footer, stats, origStreams });
+	const health = createHealth(config.cooling.cooldownMs);
+	const presenter = createPresenter(config, health);
+	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
+	const executor = createExecutor({ config, health, presenter, stats });
 
-	// 当前会话的「活 ctx」：由 session_start / model_select 持续更新。
-	// wrapProvider 的 base.stream 闭包不能捕获 wrapProvider 传入的 ctx（reload 后该 ctx 会变 stale，
-	// 且 wrappedProviders.has() 会阻止重新 wrap，导致闭包永久持有旧 ctx → 下次请求时访问
-	// ctx.modelRegistry getter 抛 "extension ctx is stale" → pi 注入无 usage 的 assistant error 消息
-	// → getSessionStats 崩溃）。因此改为在调用时读取 activeCtx（始终是最新的有效 ctx）。
+	const managedProviders = new Set<string>();
+	for (const specs of Object.values(config.chains)) {
+		for (const spec of specs ?? []) {
+			const ref = parseModelRef(spec);
+			if (ref) managedProviders.add(ref.provider);
+		}
+	}
+
+	/** JS pi 路径：provider 原始 stream（包装前捕获） */
+	const origStreams = new Map<string, {
+		stream?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream;
+		streamSimple?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream;
+	}>();
+	const wrappedNativeProviders = new Set<string>();
+	/** pi-rust 路径：已覆盖流实现的 api */
+	const wrappedApis = new Set<string>();
+	/** session -> 当前 route 选中的虚拟链 id */
+	const routeChainBySession = new Map<string, string>();
+
 	let activeCtx: any;
 
-	/** 包装指定 provider：覆盖 stream / streamSimple，注册回 registry */
-	function wrapProvider(providerId: string | undefined, ctx: any) {
-		if (!config.enabled || !providerId || wrappedProviders.has(providerId)) return;
-		const base = ctx.modelRegistry.getProvider(providerId);
-		if (!base) return;
+	function sessionKey(ctx: any): string {
+		try {
+			return ctx?.sessionManager?.getSessionId?.()
+				?? ctx?.sessionManager?.getSessionFile?.()
+				?? "default";
+		} catch {
+			return "default";
+		}
+	}
 
+	function resolveModels(ctx: any, specs: string[]): Model<Api>[] {
+		const out: Model<Api>[] = [];
+		for (const spec of specs) {
+			const ref = parseModelRef(spec);
+			if (!ref) { debug(`invalid model ref: ${spec}`); continue; }
+			let m: Model<Api> | undefined;
+			try {
+				m = ctx?.modelRegistry?.find?.(ref.provider, ref.id) as Model<Api> | undefined;
+			} catch { /* stale */ }
+			if (m) out.push(m);
+			else debug(`candidate not found: ${ref.provider}/${ref.id}`);
+		}
+		return out;
+	}
+
+	function resolveRefs(ctx: any, specs: string[]): ModelRef[] {
+		return resolveModels(ctx, specs).map((m) => ({ provider: m.provider, id: m.id }));
+	}
+
+	// ---- 注册虚拟模型 ----
+	for (const [chainId, specs] of Object.entries(config.chains)) {
+		if (!Array.isArray(specs) || specs.length === 0) continue;
+		pi.registerVirtualModel({
+			provider: VIRTUAL_PROVIDER,
+			id: chainId,
+			name: `pi-try ${chainId}`,
+			thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
+			input: ["text", "image"],
+			route(request: ModelRouteRequest, ctx: ExtensionContext): ModelRoute {
+				const models = resolveModels(ctx, specs);
+				if (models.length === 0) {
+					throw new Error(`pi-try/${chainId}: 链上没有可用模型（检查配置里的 provider/model）`);
+				}
+				routeChainBySession.set(sessionKey(ctx), chainId);
+				const chosen = pickRouteModel(request, models, health);
+				debug(`route pi-try/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
+				return { model: chosen, thinkingLevel: request.thinkingLevel };
+			},
+		});
+	}
+
+	// ---- 内置流调用（pi-rust 用，绕过我们注册的 API 覆盖，防递归） ----
+	function hasBuiltinStream(api: string): boolean {
+		const ns = piAiRuntime as any;
+		const name = BUILTIN_STREAM_EXPORT[api];
+		if (name) return typeof ns[name] === "function";
+		if (api === "bedrock-converse-stream") return typeof ns.bedrockConverseStreamApi === "function";
+		if (api === "pi-messages") return typeof ns.piMessagesApi === "function";
+		return !wrappedApis.has(api) && typeof ns.streamSimple === "function";
+	}
+
+	function callBuiltin(model: Model<Api>, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
+		const ns = piAiRuntime as any;
+		const api = model.api;
+		const name = BUILTIN_STREAM_EXPORT[api];
+		if (name && typeof ns[name] === "function") return ns[name](model, context, options);
+		if (api === "bedrock-converse-stream" && typeof ns.bedrockConverseStreamApi === "function") {
+			return ns.bedrockConverseStreamApi().streamSimple(model, context, options);
+		}
+		if (api === "pi-messages" && typeof ns.piMessagesApi === "function") {
+			return ns.piMessagesApi().streamSimple(model, context, options);
+		}
+		if (!wrappedApis.has(api) && typeof ns.streamSimple === "function") {
+			return ns.streamSimple(model, context, options);
+		}
+		throw new Error(`pi-try: 没有可用的内置流实现（api=${api}）`);
+	}
+
+	function callBuiltinForRef(ctx: any, mi: ModelRef, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
+		const model = ctx?.modelRegistry?.find?.(mi.provider, mi.id) as Model<Api> | undefined;
+		if (!model) throw new Error(`候选不可用: ${mi.provider}/${mi.id}`);
+		return callBuiltin(model, context, options);
+	}
+
+	function makeStreamForCall(
+		ctx: any,
+		model: Model<Api>,
+		context: TranscriptContext,
+		options: StreamOptions | undefined,
+		produce: (opts?: StreamOptions) => AssistantMessageEventStream,
+		fallbackProduce: (mi: ModelRef, opts?: StreamOptions) => AssistantMessageEventStream,
+	) {
+		const modelInfo: ModelRef = { provider: model.provider, id: model.id };
+		const chainId = routeChainBySession.get(sessionKey(ctx));
+		const specs = chainId ? config.chains[chainId] : undefined;
+		const candidates = specs ? resolveRefs(ctx, specs) : [modelInfo];
+		if (!candidates.some((c) => keyOf(c) === keyOf(modelInfo))) candidates.unshift(modelInfo);
+		return executor.resilienceStream({
+			produce,
+			model: modelInfo,
+			candidates,
+			chainId,
+			fallbackProduce,
+			context,
+			options,
+			ctx,
+		});
+	}
+
+	// ---- pi-rust：按 API 覆盖 streamSimple（只拦 managedProviders 的模型，其余直通内置） ----
+	function wrapApi(api: string) {
+		if (!api || wrappedApis.has(api)) return;
+		if (!hasBuiltinStream(api)) { debug(`wrapApi ${api}: no builtin stream export, skip`); return; }
+		wrappedApis.add(api);
+		const providerName = `pi-try-api-${api.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+		pi.registerProvider(providerName, {
+			api,
+			streamSimple: (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
+				const ctx = activeCtx;
+				if (!ctx || !managedProviders.has(model.provider)) {
+					return callBuiltin(model, context, options);
+				}
+				return makeStreamForCall(
+					ctx,
+					model,
+					context,
+					options,
+					(opts) => callBuiltin(model, context, opts ?? options),
+					(mi, opts) => callBuiltinForRef(ctx, mi, context, opts ?? options),
+				) as any;
+			},
+		});
+		debug(`wrapApi ${api}: registered via ${providerName}`);
+	}
+
+	// ---- JS pi：直接改 provider 对象上的 stream/streamSimple ----
+	function wrapNativeProvider(providerId: string | undefined, ctx: any) {
+		if (!providerId || providerId === VIRTUAL_PROVIDER || wrappedNativeProviders.has(providerId)) return;
+		let base: any;
+		try {
+			base = ctx?.modelRegistry?.getProvider?.(providerId);
+		} catch { return; }
+		if (!base) return;
 		const origStream = base.stream;
 		const origSimple = base.streamSimple;
 		if (!origStream && !origSimple) return;
+		origStreams.set(providerId, { stream: origStream, streamSimple: origSimple });
+		wrappedNativeProviders.add(providerId);
 
-		if (origStream) origStreams.set(providerId, { stream: origStream });
-
-		// 用「调用时」的最新 activeCtx，绝不用 wrap 时捕获的闭包 ctx（reload 后会 stale）。
-		// activeCtx 由 session_start / model_select 持续刷新为当前有效 ctx。
-		// 注意：这里**完全不捕获 wrapProvider 的参数 ctx**——它只用于上面的 getProvider（wrap 时有效），
-		// 不能进闭包。闭包只读 activeCtx（module 级，每次求值取最新），因此 reload 后绝不会用到 stale ctx。
-		// activeCtx 未初始化（reload 后新 session_start 尚未触发）→ undefined，调用方走「无保护但安全」路径。
-		const liveCtx = () => activeCtx;
-		if (origStream) {
-			base.stream = (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
-				const ctx = liveCtx();
-				if (!ctx) return origStream.call(base, model, context, options); // 无有效 ctx：原样，不包（安全）
-				return executor.resilienceStream(
-					(opts?: StreamOptions) => origStream.call(base, model, context, opts ?? options),
-					model ? { provider: model.provider, id: model.id } : undefined,
-					context,
-					options,
-					ctx,
-				);
-			};
+		function produceOther(ctx: any, mi: ModelRef, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
+			wrapNativeProvider(mi.provider, ctx);
+			const provider = ctx?.modelRegistry?.getProvider?.(mi.provider) as any;
+			const model = ctx?.modelRegistry?.find?.(mi.provider, mi.id) as Model<Api> | undefined;
+			if (!provider || !model) throw new Error(`候选不可用: ${mi.provider}/${mi.id}`);
+			const orig = origStreams.get(mi.provider);
+			if (orig?.stream) return orig.stream.call(provider, model, context, options);
+			if (orig?.streamSimple) return orig.streamSimple.call(provider, model, context, options);
+			if (typeof provider.stream === "function") return provider.stream(model, context, options);
+			return provider.streamSimple(model, context, options);
 		}
-		if (origSimple) {
-			base.streamSimple = (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
-				const ctx = liveCtx();
-				if (!ctx) return origSimple.call(base, model, context, options);
-				return executor.resilienceStream(
-					(opts?: StreamOptions) => origSimple.call(base, model, context, opts ?? options),
-					model ? { provider: model.provider, id: model.id } : undefined,
+
+		function wrapStream(orig: any) {
+			return (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
+				const ctx = activeCtx;
+				if (!ctx || !managedProviders.has(model.provider)) return orig.call(base, model, context, options);
+				return makeStreamForCall(
+					ctx,
+					model,
 					context,
 					options,
-					ctx,
-				);
+					(opts) => orig.call(base, model, context, opts ?? options),
+					(mi, opts) => produceOther(ctx, mi, context, opts ?? options),
+				) as any;
 			};
 		}
 
-		pi.registerProvider(base);
-		wrappedProviders.add(providerId);
+		if (origStream) base.stream = wrapStream(origStream);
+		if (origSimple) base.streamSimple = wrapStream(origSimple);
+
+		try {
+			pi.registerProvider(base);
+		} catch (e) {
+			debug(`wrapNativeProvider ${providerId}: registerProvider failed: ${e instanceof Error ? e.message : String(e)}`);
+		}
 	}
 
-	// ---- 会话开始 / 模型切换时包装当前 provider（含全部备用 provider，防切过去后失去保护）----
-	// 每次事件都刷新 activeCtx（事件回调的 ctx 是当前有效 ctx），wrapProvider 的闭包因此
-	// 始终读到最新 ctx，不会在 reload 后误用 stale ctx。
+	function wrapAll(ctx: any, extraProvider?: string, extraModel?: Model<Api>) {
+		const providers = new Set<string>();
+		if (extraProvider) providers.add(extraProvider);
+		if (ctx?.model?.provider) providers.add(ctx.model.provider);
+		for (const p of managedProviders) providers.add(p);
+
+		for (const providerId of providers) {
+			if (!providerId || providerId === VIRTUAL_PROVIDER) continue;
+			let base: any;
+			try { base = ctx?.modelRegistry?.getProvider?.(providerId); } catch { /* stale */ }
+			if (base && (typeof base.stream === "function" || typeof base.streamSimple === "function")) {
+				// JS 版 pi：provider 对象可直接改
+				wrapNativeProvider(providerId, ctx);
+				continue;
+			}
+			if (!managedProviders.has(providerId)) continue;
+			// pi-rust：按 provider 的模型 api 覆盖接口
+			const apis = new Set<string>();
+			for (const specs of Object.values(config.chains)) {
+				for (const m of resolveModels(ctx, specs ?? [])) {
+					if (m.provider === providerId && m.api) apis.add(m.api);
+				}
+			}
+			try {
+				for (const m of ctx?.modelRegistry?.getAll?.() ?? []) {
+					if (m.provider === providerId && m.api) apis.add(m.api);
+				}
+			} catch { /* ignore */ }
+			if (extraModel && extraModel.provider === providerId && extraModel.api) apis.add(extraModel.api);
+			for (const api of apis) wrapApi(api);
+		}
+	}
+
+	// ---- 生命周期 ----
 	pi.on("session_start", async (_event, ctx) => {
 		activeCtx = ctx;
-		wrapProvider(ctx.model?.provider, ctx);
-		wrapProvider(config.fallback.provider, ctx);
-		wrapProvider(config.primary.provider, ctx);
-		footer.setCurrentPhysical(ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
-		footer.updateFooter(ctx);
+		wrapAll(ctx);
+		presenter.attach(ctx);
+		presenter.setSelection(ctx.model);
 	});
+
 	pi.on("model_select", async (event, ctx) => {
 		activeCtx = ctx;
-		wrapProvider(event.model?.provider, ctx);
-		wrapProvider(config.fallback.provider, ctx);
-		wrapProvider(config.primary.provider, ctx);
-		footer.setCurrentPhysical(event.model ? `${event.model.provider}/${event.model.id}` : undefined);
-		footer.updateFooter(ctx);
+		if (event.model?.provider !== VIRTUAL_PROVIDER) {
+			routeChainBySession.delete(sessionKey(ctx));
+		}
+		wrapAll(ctx, event.model?.provider, event.model);
+		presenter.attach(ctx);
+		presenter.setSelection(event.model);
 	});
 
-	// ---- 秒表生命周期：session 切换 / 关闭时彻底释放定时器，防止旧 ctx 在 session 结束后仍被定时器触碰 ----
-	// 这是 stale-ctx 崩溃（Cannot read properties of undefined (reading 'input')）的根治：
-	// 之前 setInterval 闭包捕获旧 ctx，session 替换后仍调用 setStatus → pi 注入无 usage 的 assistant error 消息
-	// → pi 的 getSessionStats 遍历到该消息时对 usage 无守卫 → 崩溃。
-	pi.on("session_before_switch", () => { footer.disposeTurnTimer(); });
-	pi.on("session_shutdown", () => { footer.disposeTurnTimer(); });
-	pi.on("session_before_fork", () => { footer.disposeTurnTimer(); });
-	pi.on("session_before_compact", () => { footer.disposeTurnTimer(); });
+	pi.on("session_before_switch", () => { presenter.dispose(); });
+	pi.on("session_shutdown", () => { presenter.dispose(); });
+	pi.on("session_before_fork", () => { presenter.dispose(); });
+	pi.on("session_before_compact", () => { presenter.dispose(); });
 
-	// ---- 状态/统计命令 ----
+	// ---- /pi-try 命令 ----
 	pi.registerCommand("pi-try", {
-		description: "Show pi-try config, circuit states & session stats",
-		handler: async (_args, ctx) => {
-			const lines: string[] = [];
-			lines.push(
-				`pi-try: ${config.enabled ? "on" : "off"} | retry=${config.retry.enabled ? "on" : "off"}(${config.retry.mode},×${config.retry.maxAttempts}) | ` +
-					`ttft=${config.ttft.enabled ? "on" : "off"}(${config.ttft.firstTokenTimeoutMs}ms) | ` +
-					`breaker=${config.breaker.enabled ? "on" : "off"}(阈值${config.breaker.failureThreshold},恢复${config.breaker.resetTimeoutMs}ms)`,
-			);
-			lines.push(
-				`备用=${config.fallback.provider}/${config.fallback.model}（×${config.fallback.maxAttempts}）`,
-			);
-			if (config.primary) lines.push(`主=${config.primary.provider}/${config.primary.model}`);
-			for (const [key, s] of reliability.breaker.circuits) {
-				const next = s.state === "open" ? ` → 恢复于 ${new Date(s.nextRetryTime).toLocaleTimeString()}` : "";
-				lines.push(`  ${key}: ${s.state} (失败${s.failureCount})${next}`);
+		description: "Show pi-try chains, cooling states & session stats（/pi-try reset 清冷却）",
+		handler: async (args, ctx) => {
+			const raw = String(args ?? "").trim();
+			if (raw === "reset") {
+				health.reset();
+				presenter.update(ctx, { items: [] });
+				ctx.ui.notify("pi-try: 已清除所有模型冷却", "info");
+				return;
 			}
-			lines.push(
-				`本会话：请求 ${stats.attempts}，重试 ${stats.retried}，救回 ${stats.recovered}，切换 ${stats.failedOver}，成功切备用 ${stats.switched}，放弃 ${stats.gaveUp}`,
-			);
+			const lines: string[] = [];
+			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
+			lines.push(`pi-try: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-try/${id}`).join("、")}` : "虚拟链: 未配置（仅对当前模型做单模型重试）");
+			for (const id of chainIds) {
+				lines.push(`  pi-try/${id}: ${config.chains[id].join(" → ")}`);
+			}
+			const cooling = health.activeEntries();
+			if (cooling.length > 0) {
+				for (const [key, entry] of cooling) {
+					lines.push(`  ❄ ${key}: 还 ${Math.ceil((entry.until - Date.now()) / 1000)}s${entry.reason ? `（${entry.reason.slice(0, 60)}）` : ""}`);
+				}
+			} else {
+				lines.push("冷却中: 无");
+			}
+			lines.push(`本会话: 尝试 ${stats.attempts}，重试 ${stats.retried}，救回 ${stats.recovered}，切模型 ${stats.failedOver}，备用成功 ${stats.switched}，放弃 ${stats.gaveUp}`);
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});

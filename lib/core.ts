@@ -1,16 +1,9 @@
-import type {
-	AssistantMessage,
-	AssistantMessageEvent,
-} from "@earendil-works/pi-ai";
-
-// ============================================================================
-// lib/core.ts —— 纯工具 + 纯决策函数
-// 职责：无状态的工具函数（sleep/pattern/事件判定）与纯决策函数
-//       （shouldRetry / computeDelay / ttftTimeoutFor）。全部接受参数，不持有状态，
-//       便于单测。状态（熔断电路、统计、footer）在其他层。
-// ============================================================================
-
+import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 import type { ResilienceConfig } from "./config.js";
+
+// ============================================================================
+// lib/core.ts —— 纯工具函数
+// ============================================================================
 
 export type ModelInfo = { provider: string; id: string } | undefined;
 
@@ -31,9 +24,7 @@ export function makeErrorEvent(message: string): AssistantMessageEvent {
 			stopReason: "error",
 			errorMessage: message,
 			content: [],
-			// 必须带 usage：pi 的 FooterComponent.getSessionStats 遍历消息时，
-			// addUsageToTotals 会读 msg.usage.input，缺 usage 则 undefined 崩溃
-			// （Cannot read properties of undefined (reading 'input')）。
+			// pi 的 FooterComponent.getSessionStats 会读 msg.usage.input，缺 usage 会崩
 			usage: {
 				input: 0,
 				output: 0,
@@ -44,7 +35,7 @@ export function makeErrorEvent(message: string): AssistantMessageEvent {
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			},
 		} as unknown as AssistantMessage,
-	};
+	} as AssistantMessageEvent;
 }
 
 /** 首个真实内容事件：非空 text/thinking/toolcall delta */
@@ -55,36 +46,29 @@ export function isContentEvent(ev: AssistantMessageEvent): boolean {
 	);
 }
 
-const CONTEXT_OVERFLOW_PATTERN =
-	/prompt.*(?:too long|exceeds|is longer)|context.*(?:length|limit|exceeded)|max.*(?:token|context)|token.*(?:limit|exceeded)|input.*too long|maximum context/i;
-
-export function isContextOverflowText(text: string): boolean {
-	return CONTEXT_OVERFLOW_PATTERN.test(text);
-}
-
 export function debug(msg: string): void {
 	if (process.env.PI_TRY_DEBUG) console.warn(`[pi-try] ${msg}`);
 }
 
-export const keyOf = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
+export function keyOf(m: { provider: string; id: string }): string {
+	return `${m.provider}/${m.id}`;
+}
 
-export function computeDelay(retry: ResilienceConfig["retry"], attempt: number, retryAfterMs: number): number {
-	let delay: number;
-	if (retry.respectRetryAfter && retryAfterMs > 0) {
-		delay = retryAfterMs;
-	} else {
-		// 健壮性：attempt/multiplier 下限 1（避免 attempt=0 负指数减半、multiplier=0 退避恒 0）
-		const safeAttempt = Math.max(1, attempt);
-		const safeMultiplier = Math.max(1, retry.backoff.multiplier);
-		delay = retry.backoff.baseDelayMs * safeMultiplier ** Math.min(safeAttempt - 1, 10);
-	}
+/** "provider/model" -> { provider, id }（只按第一个 / 切，model id 可含 /） */
+export function parseModelRef(spec: string): { provider: string; id: string } | undefined {
+	const s = String(spec ?? "").trim();
+	const i = s.indexOf("/");
+	if (i <= 0 || i === s.length - 1) return undefined;
+	return { provider: s.slice(0, i), id: s.slice(i + 1) };
+}
+
+export function computeDelay(retry: ResilienceConfig["retry"], attempt: number): number {
+	const safeAttempt = Math.max(1, attempt);
+	const safeMultiplier = Math.max(1, retry.backoff.multiplier);
+	let delay = retry.backoff.baseDelayMs * safeMultiplier ** Math.min(safeAttempt - 1, 10);
 	delay = Math.min(delay, retry.backoff.maxDelayMs);
 	if (retry.backoff.jitter > 0) {
 		delay = Math.max(0, Math.round(delay * (1 + retry.backoff.jitter * (Math.random() * 2 - 1))));
 	}
 	return delay;
-}
-
-export function ttftTimeoutFor(ttft: ResilienceConfig["ttft"]): number {
-	return ttft.firstTokenTimeoutMs;
 }

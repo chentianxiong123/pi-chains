@@ -1,44 +1,50 @@
-/**
- * test/core.test.ts —— 纯函数单测（无 pi、无网络、毫秒级）
- * 覆盖 computeDelay / ttftTimeoutFor / keyOf。
- */
 import { describe, expect, test } from "bun:test";
-import { computeDelay, ttftTimeoutFor, keyOf } from "../lib/core.js";
+import { computeDelay, isContentEvent, keyOf, makeErrorEvent, parseModelRef, sleep } from "../lib/core.js";
 import { DEFAULT_CONFIG } from "../lib/config.js";
+import { startEvent, textDelta } from "./fake-stream.js";
 
-describe("computeDelay", () => {
-	const retry = DEFAULT_CONFIG.retry;
-	const base = { ...retry, backoff: { ...retry.backoff, jitter: 0 } };
+describe("core 纯工具", () => {
+	const retry = { ...DEFAULT_CONFIG.retry, backoff: { ...DEFAULT_CONFIG.retry.backoff, jitter: 0 } };
 
-	test("指数退避：attempt1=base, attempt2=base*multiplier", () => {
-		expect(computeDelay(base, 1, 0)).toBe(base.backoff.baseDelayMs);
-		expect(computeDelay(base, 2, 0)).toBe(base.backoff.baseDelayMs * base.backoff.multiplier);
+	test("computeDelay 指数退避 + cap + 边界", () => {
+		expect(computeDelay(retry, 1)).toBe(retry.backoff.baseDelayMs);
+		expect(computeDelay(retry, 2)).toBe(retry.backoff.baseDelayMs * retry.backoff.multiplier);
+		expect(computeDelay(retry, 0)).toBe(retry.backoff.baseDelayMs);
+		expect(computeDelay(retry, 999)).toBe(retry.backoff.maxDelayMs);
+		const m0 = { ...retry, backoff: { ...retry.backoff, multiplier: 0 } };
+		expect(computeDelay(m0, 5)).toBe(retry.backoff.baseDelayMs);
 	});
 
-	test("respectRetryAfter：retry-after 生效", () => {
-		expect(computeDelay({ ...base, respectRetryAfter: true }, 1, 5000)).toBe(5000);
+	test("parseModelRef 只按第一个 / 切，model id 可含 /", () => {
+		expect(parseModelRef("cpa/sensenova-6.9-flash")).toEqual({ provider: "cpa", id: "sensenova-6.9-flash" });
+		expect(parseModelRef("cpa/opencodezen/deepseek-v4.1-flash-free")).toEqual({ provider: "cpa", id: "opencodezen/deepseek-v4.1-flash-free" });
+		expect(parseModelRef("bad")).toBeUndefined();
+		expect(parseModelRef("/x")).toBeUndefined();
+		expect(parseModelRef("x/")).toBeUndefined();
 	});
 
-	test("不 respectRetryAfter：忽略 retry-after，走退避", () => {
-		expect(computeDelay({ ...base, respectRetryAfter: false }, 1, 5000)).toBe(base.backoff.baseDelayMs);
+	test("isContentEvent 只认真实 delta", () => {
+		expect(isContentEvent(startEvent())).toBe(false);
+		expect(isContentEvent(textDelta(""))).toBe(false);
+		expect(isContentEvent(textDelta("hi"))).toBe(true);
 	});
 
-	test("cap：不超过 maxDelayMs", () => {
-		const small = { ...base, backoff: { ...base.backoff, maxDelayMs: 10000 } };
-		expect(computeDelay(small, 10, 0)).toBe(10000);
+	test("makeErrorEvent 必带 usage（防 footer 崩）", () => {
+		const ev: any = makeErrorEvent("boom");
+		expect(ev.type).toBe("error");
+		expect(ev.error.usage.input).toBe(0);
+		expect(ev.error.errorMessage).toBe("boom");
 	});
-});
 
-describe("ttftTimeoutFor", () => {
-	const ttft = DEFAULT_CONFIG.ttft;
-
-	test("默认超时", () => {
-		expect(ttftTimeoutFor(ttft)).toBe(ttft.firstTokenTimeoutMs);
-	});
-});
-
-describe("keyOf", () => {
-	test("拼接 provider/model", () => {
+	test("keyOf 拼接", () => {
 		expect(keyOf({ provider: "cpa", id: "m1" })).toBe("cpa/m1");
+	});
+
+	test("sleep 支持 abort", async () => {
+		const ctrl = new AbortController();
+		ctrl.abort();
+		const t0 = Date.now();
+		await sleep(5000, ctrl.signal);
+		expect(Date.now() - t0).toBeLessThan(500);
 	});
 });

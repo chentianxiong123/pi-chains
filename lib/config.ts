@@ -4,63 +4,48 @@ import { homedir } from "node:os";
 
 // ============================================================================
 // lib/config.ts —— 配置层
-// 职责：定义配置结构 + 默认值 + 从 ~/.pi/pi-try.json 加载（deep merge）。
-// 纯配置，无任何运行时状态。其他层只读 config。
+// 职责：配置结构 + 默认值 + 从 ~/.pi/pi-try.json 加载（deep merge）。
+// 纯配置，无运行时状态。
 // ============================================================================
 
 export interface ResilienceConfig {
 	enabled: boolean;
 	showStatus: boolean;
+	/** 命名回退链：链 id -> ["provider/model", ...]；每条链注册成虚拟模型 pi-try/<id> */
+	chains: Record<string, string[]>;
 	retry: {
-		enabled: boolean;
 		maxAttempts: number;
 		backoff: { baseDelayMs: number; maxDelayMs: number; multiplier: number; jitter: number };
-		respectRetryAfter: boolean;
-		retryOnOverflow: boolean;
 	};
 	ttft: {
-		enabled: boolean;
+		/** 首字超时毫秒；0 关闭 */
 		firstTokenTimeoutMs: number;
-		retryOnEmpty: boolean;
 	};
-	breaker: {
-		enabled: boolean;
-		failureThreshold: number;
-		resetTimeoutMs: number;
+	cooling: {
+		/** 模型失败后冷却毫秒 */
 		cooldownMs: number;
 	};
-	/** 主模型 */
-	primary: { provider: string; model: string };
-	/** 单一备用模型（两模型降级兜底） */
-	fallback: { provider: string; model: string; maxAttempts: number };
 }
 
 export const DEFAULT_CONFIG: ResilienceConfig = {
 	enabled: true,
 	showStatus: true,
+	chains: {},
 	retry: {
-		enabled: true,
-		maxAttempts: 10,
+		maxAttempts: 3,
 		backoff: { baseDelayMs: 3000, maxDelayMs: 60000, multiplier: 2, jitter: 0.1 },
-		respectRetryAfter: true,
-		retryOnOverflow: true,
 	},
 	ttft: {
-		enabled: true,
 		firstTokenTimeoutMs: 20_000,
-		retryOnEmpty: true,
 	},
-	breaker: {
-		enabled: true,
-		failureThreshold: 3,
-		resetTimeoutMs: 120_000,
-		cooldownMs: 60_000,
+	cooling: {
+		cooldownMs: 120_000,
 	},
-	primary: { provider: "cpa", model: "sensenova-6.8-flash-lite" },
-	fallback: { provider: "cpa", model: "glm-5.3-flash", maxAttempts: 8 },
 };
 
-const CONFIG_PATH = process.env.PI_TRY_CONFIG ?? join(homedir(), ".pi", "pi-try.json");
+function configPath(): string {
+	return process.env.PI_TRY_CONFIG ?? join(homedir(), ".pi", "pi-try.json");
+}
 
 function deep<T>(base: T, patch: unknown): T {
 	if (patch === undefined || patch === null) return base;
@@ -78,9 +63,15 @@ function deep<T>(base: T, patch: unknown): T {
 export function loadConfig(): ResilienceConfig {
 	let raw: unknown;
 	try {
-		if (existsSync(CONFIG_PATH)) raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+		if (existsSync(configPath())) raw = JSON.parse(readFileSync(configPath(), "utf8"));
 	} catch {
 		// 损坏则用默认
 	}
-	return deep(structuredClone(DEFAULT_CONFIG), raw);
+	const cfg = deep(structuredClone(DEFAULT_CONFIG), raw);
+	// 防御：字段类型不对就回落默认值
+	if (!Number.isFinite(cfg.retry.maxAttempts) || cfg.retry.maxAttempts < 1) cfg.retry.maxAttempts = DEFAULT_CONFIG.retry.maxAttempts;
+	if (!Number.isFinite(cfg.ttft.firstTokenTimeoutMs) || cfg.ttft.firstTokenTimeoutMs < 0) cfg.ttft.firstTokenTimeoutMs = DEFAULT_CONFIG.ttft.firstTokenTimeoutMs;
+	if (!Number.isFinite(cfg.cooling.cooldownMs) || cfg.cooling.cooldownMs < 0) cfg.cooling.cooldownMs = DEFAULT_CONFIG.cooling.cooldownMs;
+	if (!cfg.chains || typeof cfg.chains !== "object" || Array.isArray(cfg.chains)) cfg.chains = {};
+	return cfg;
 }
