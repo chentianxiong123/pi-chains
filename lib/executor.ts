@@ -9,6 +9,7 @@ import { debug, keyOf, makeErrorEvent } from "./core.js";
 import type { ResilienceConfig } from "./config.js";
 import type { Health } from "./health.js";
 import type { ChainItemView, Presenter } from "./present.js";
+import type { ScoreBoard } from "./score.js";
 
 export type { TryResult } from "./retry.js";
 
@@ -46,8 +47,9 @@ export function createExecutor(deps: {
 	health: Health;
 	presenter: Presenter;
 	stats: SessionStats;
+	scoring: ScoreBoard;
 }) {
-	const { config, health, presenter, stats } = deps;
+	const { config, health, presenter, stats, scoring } = deps;
 	const retryCore = createRetryCore({ retry: config.retry, ttft: config.ttft, stats });
 
 	function buildChain(
@@ -164,7 +166,10 @@ export function createExecutor(deps: {
 						paint();
 						if (chainMode && i > 0) stats.switched++;
 						if (res.attempts > 1) stats.recovered++;
-						if (chainMode) health.markSuccess(cand.model);
+						if (chainMode) {
+							health.markSuccess(cand.model);
+							scoring.recordSuccess(cand.key, res.ttftMs);
+						}
 						presenter.announce("recovered", cand.label, res.attempts, ctx);
 						setWorking(undefined);
 						out.end();
@@ -200,6 +205,7 @@ export function createExecutor(deps: {
 					case "exhausted": {
 						if (chainMode) {
 							health.markCooling(cand.model, res.error);
+							scoring.recordFailure(cand.key);
 							views[i].state = "cooling";
 						} else {
 							views[i].state = "failed";

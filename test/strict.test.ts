@@ -7,6 +7,7 @@ import { createExecutor, type ModelRef, type SessionStats } from "../lib/executo
 import { createHealth } from "../lib/health.js";
 import { DEFAULT_CONFIG, type ResilienceConfig } from "../lib/config.js";
 import type { Presenter } from "../lib/present.js";
+import { createScoreBoard } from "../lib/score.js";
 import { scriptStream, errorEvent, failThenSuccess } from "./fake-stream.js";
 
 function cfg(overrides: Partial<ResilienceConfig> = {}): ResilienceConfig {
@@ -38,7 +39,8 @@ describe("边界：maxAttempts=1（不重试，虚拟链直接冷却切下一个
 		const config = cfg({ retry: { maxAttempts: 1, backoff: { baseDelayMs: 0, maxDelayMs: 0, multiplier: 1, jitter: 0 } } });
 		const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
 		const health = createHealth(config.cooling.cooldownMs);
-		const executor = createExecutor({ config, health, presenter: noopPresenter, stats });
+		const scoring = createScoreBoard({ minSamples: config.scoring.minSamples, window: config.scoring.window });
+		const executor = createExecutor({ config, health, presenter: noopPresenter, stats, scoring });
 		let pCalls = 0, fCalls = 0;
 		const stream = executor.resilienceStream({
 			produce: () => { pCalls++; return scriptStream([errorEvent("HTTP 500")]) as any; },

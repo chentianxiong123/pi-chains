@@ -54,7 +54,7 @@ describe("pi-chains 注册表面", () => {
 		}
 	});
 
-	test("route：默认首个健康候选；previous 健康则粘性；retry 取 failed 的下一个", () => {
+	test("route：冷启动按链顺序；retry 避开 failed 模型", () => {
 		const { api, log } = createApiStub();
 		factory(api);
 		const vm = log.virtualModels[0];
@@ -65,8 +65,9 @@ describe("pi-chains 注册表面", () => {
 			modelRegistry: { find: (p: string, id: string) => (p === "fake" && id === "m1" ? m1 : p === "fake" && id === "m2" ? m2 : undefined) },
 		};
 		const baseReq = { thinkingLevel: "off", messages: [] };
+		// 动态评分冷启动：按链顺序（不看 previous 粘性）
 		expect(vm.route({ ...baseReq, reason: "user" }, ctx).model).toEqual(m1);
-		expect(vm.route({ ...baseReq, reason: "continuation", previous: { model: m2 } }, ctx).model).toEqual(m2);
+		expect(vm.route({ ...baseReq, reason: "continuation", previous: { model: m2 } }, ctx).model).toEqual(m1);
 		expect(vm.route({ ...baseReq, reason: "retry", failed: { model: m1 } }, ctx).model).toEqual(m2);
 	});
 });

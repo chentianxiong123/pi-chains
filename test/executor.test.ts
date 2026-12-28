@@ -7,6 +7,7 @@ import { createExecutor, type ModelRef, type SessionStats } from "../lib/executo
 import { createHealth } from "../lib/health.js";
 import { DEFAULT_CONFIG, type ResilienceConfig } from "../lib/config.js";
 import type { Presenter } from "../lib/present.js";
+import { createScoreBoard } from "../lib/score.js";
 import {
 	scriptStream,
 	failThenSuccess,
@@ -48,8 +49,9 @@ function setupChain(config = fastConfig()) {
 	const stats = fullStats();
 	const health = createHealth(config.cooling.cooldownMs);
 	const presenter = fakePresenter();
-	const executor = createExecutor({ config, health, presenter, stats });
-	return { config, stats, health, presenter, executor };
+	const scoring = createScoreBoard({ minSamples: config.scoring.minSamples, window: config.scoring.window });
+	const executor = createExecutor({ config, health, presenter, stats, scoring });
+	return { config, stats, health, presenter, scoring, executor };
 }
 function makeOut() {
 	const evs: any[] = [];
@@ -308,5 +310,21 @@ describe("物理模型直选（与虚拟模型解耦）：只重试，不冷却�
 		expect(stats.retried).toBe(1);
 		expect(stats.recovered).toBe(1);
 		expect(health.isHealthy("cpa/m1")).toBe(true);
+	});
+
+	test("虚拟链成功/失败会记入动态评分", async () => {
+		const { executor, scoring } = setupChain();
+		const stream = executor.resilienceStream({
+			produce: () => scriptStream(failThenSuccess(0, "", "OK")) as any,
+			model: M1,
+			candidates: [M1],
+			chainId: "auto",
+			fallbackProduce: () => scriptStream([errorEvent("NO")]) as any,
+			context: undefined as any, options: undefined, ctx: {},
+		});
+		const evs: any[] = [];
+		for await (const e of stream) evs.push(e);
+		expect(scoring.summary("cpa/m1").samples).toBe(1);
+		expect(scoring.summary("cpa/m1").successes).toBe(1);
 	});
 });

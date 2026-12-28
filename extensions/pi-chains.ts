@@ -11,6 +11,7 @@ import { loadConfig } from "../lib/config.js";
 import { createHealth } from "../lib/health.js";
 import { createPresenter } from "../lib/present.js";
 import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
+import { createScoreBoard } from "../lib/score.js";
 import { pickRouteModel } from "../lib/chains.js";
 import { debug, keyOf, parseModelRef } from "../lib/core.js";
 
@@ -49,9 +50,10 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	const health = createHealth(config.cooling.cooldownMs);
+	const scoring = createScoreBoard({ minSamples: config.scoring.minSamples, window: config.scoring.window });
 	const presenter = createPresenter(config, health);
 	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
-	const executor = createExecutor({ config, health, presenter, stats });
+	const executor = createExecutor({ config, health, presenter, stats, scoring });
 
 	/** JS pi 路径：provider 原始 stream（包装前捕获） */
 	const origStreams = new Map<string, {
@@ -107,7 +109,7 @@ export default function (pi: ExtensionAPI) {
 				if (models.length === 0) {
 					throw new Error(`pi-chains/${chainId}: 链上没有可用模型（检查配置里的 provider/model）`);
 				}
-				const chosen = pickRouteModel(request, models, health);
+				const chosen = pickRouteModel(request, models, health, config.scoring.enabled ? scoring : undefined);
 				debug(`route pi-chains/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
 				return { model: chosen, thinkingLevel: request.thinkingLevel };
 			},
@@ -314,16 +316,27 @@ export default function (pi: ExtensionAPI) {
 			const raw = String(args ?? "").trim();
 			if (raw === "reset") {
 				health.reset();
+				scoring.reset();
 				presenter.update(ctx, { items: [] });
-				ctx.ui.notify("pi-chains: 已清除所有模型冷却", "info");
+				ctx.ui.notify("pi-chains: 已清除所有模型冷却与评分样本", "info");
 				return;
 			}
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
-			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms | 动态评分 ${config.scoring.enabled ? `on(min${config.scoring.minSamples},win${config.scoring.window})` : "off"}`);
 			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
 			for (const id of chainIds) {
 				lines.push(`  pi-chains/${id}: ${config.chains[id].join(" → ")}`);
+				for (const spec of config.chains[id]) {
+					const ref = parseModelRef(spec);
+					if (!ref) continue;
+					const sum = scoring.summary(`${ref.provider}/${ref.id}`);
+					if (sum.samples > 0) {
+						const score = sum.score !== null ? sum.score.toFixed(1) : "样本不足";
+						const avg = sum.avgTtftMs !== null ? `${Math.round(sum.avgTtftMs)}ms` : "-";
+						lines.push(`    ${ref.provider}/${ref.id}: 样本${sum.samples} 成功${sum.successes} 均首字${avg} 分${score}`);
+					}
+				}
 			}
 			const cooling = health.activeEntries();
 			if (cooling.length > 0) {

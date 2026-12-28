@@ -25,6 +25,14 @@ export interface ResilienceConfig {
 		/** 模型失败后冷却毫秒 */
 		cooldownMs: number;
 	};
+	/** 虚拟模型链动态评分（只影响虚拟模型 route 选谁；物理模型直选不用） */
+	scoring: {
+		enabled: boolean;
+		/** 候选样本达到这个数才参与按分数排序；不足时按链顺序预热采样 */
+		minSamples: number;
+		/** 滑动窗口样本数 */
+		window: number;
+	};
 }
 
 export const DEFAULT_CONFIG: ResilienceConfig = {
@@ -40,6 +48,11 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 	},
 	cooling: {
 		cooldownMs: 120_000,
+	},
+	scoring: {
+		enabled: true,
+		minSamples: 3,
+		window: 20,
 	},
 };
 
@@ -73,5 +86,7 @@ export function loadConfig(): ResilienceConfig {
 	if (!Number.isFinite(cfg.ttft.firstTokenTimeoutMs) || cfg.ttft.firstTokenTimeoutMs < 0) cfg.ttft.firstTokenTimeoutMs = DEFAULT_CONFIG.ttft.firstTokenTimeoutMs;
 	if (!Number.isFinite(cfg.cooling.cooldownMs) || cfg.cooling.cooldownMs < 0) cfg.cooling.cooldownMs = DEFAULT_CONFIG.cooling.cooldownMs;
 	if (!cfg.chains || typeof cfg.chains !== "object" || Array.isArray(cfg.chains)) cfg.chains = {};
+	if (!Number.isFinite(cfg.scoring.minSamples) || cfg.scoring.minSamples < 1) cfg.scoring.minSamples = DEFAULT_CONFIG.scoring.minSamples;
+	if (!Number.isFinite(cfg.scoring.window) || cfg.scoring.window < cfg.scoring.minSamples) cfg.scoring.window = DEFAULT_CONFIG.scoring.window;
 	return cfg;
 }

@@ -15,7 +15,7 @@ import type { ResilienceConfig } from "./config.js";
 // ============================================================================
 
 export type TryResult =
-	| { status: "success"; attempts: number }
+	| { status: "success"; attempts: number; ttftMs?: number }
 	| { status: "committed"; error: string; httpStatus?: number }
 	| { status: "aborted" }
 	| { status: "nonRetryable"; error: string; httpStatus?: number; kind: FailureKind }
@@ -56,10 +56,12 @@ export function createRetryCore(deps: RetryCoreDeps) {
 
 		for (;;) {
 			attempt++;
+			const attemptStart = Date.now();
 			if (stats) stats.attempts++;
 			hooks?.onAttempt?.(attempt, retry.maxAttempts);
 
 			let emitted = false;
+			let firstTokenMs: number | undefined;
 			let timeoutFired = false;
 			let emptyFired = false;
 			let haveError = false;
@@ -111,6 +113,7 @@ export function createRetryCore(deps: RetryCoreDeps) {
 					if (!flushed) { for (const p of prelude) out.push(p); flushed = true; }
 					if (!emitted && isContentEvent(ev)) {
 						emitted = true;
+						firstTokenMs = Date.now() - attemptStart;
 						// 首字到达 → 立刻停掉看门狗，避免正常长回复被砍
 						if (timer) clearTimeout(timer);
 					}
@@ -127,7 +130,7 @@ export function createRetryCore(deps: RetryCoreDeps) {
 			if (userSignal?.aborted) return { status: "aborted" };
 
 			if (done && !haveError && emitted) {
-				return { status: "success", attempts: attempt };
+				return { status: "success", attempts: attempt, ttftMs: firstTokenMs };
 			}
 
 			if (emitted) {

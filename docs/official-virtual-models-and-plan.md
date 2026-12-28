@@ -7,7 +7,7 @@
 ## 一、结论先行
 
 - **pi 官方（1.10+）已经提供“虚拟模型”机制**：`pi.registerVirtualModel()`，虚拟模型出现在 `/model`、`--model`、settings 里；每次请求前调 `route(request, ctx)` 返回真实物理模型。
-- **官方不自带轮换/回退/冷却策略**。策略（粘性、失败切下一个、冷却多久、重试几次）由扩展的 `route()` 与请求层逻辑决定。
+- **官方不自带轮换/回退/冷却策略**。策略（动态评分选最快、能力过滤、失败冷却与切下一个、重试几次）由扩展的 `route()` 与请求层逻辑决定。
 - 当前实际运行环境是 **pi-rust 0.13.11**（`/home/a1/.local/bin/pi`，不是 pi-web 内置的 JS pi 1.10）。pi-rust 是 pi 的 Rust 移植，**同样支持 `registerVirtualModel` + `route()`**（E2E 已实测到 `route pi-chains/auto (user) -> fake/primary`）。
 - 因此 pi-chains 的方向定为：**虚拟模型机制复用官方；重试/冷却/兜底策略自己写**。
 
@@ -65,7 +65,7 @@ pi.registerVirtualModel({
 
 | # | 功能 | 归属 | 说明 |
 |---|---|---|---|
-| 1 | 虚拟模型回退链 | 官方机制 + 我们策略 | `registerVirtualModel` 注册 `pi-chains/<chain>`；`route()` 做健康选择与粘性 |
+| 1 | 虚拟模型回退链 | 官方机制 + 我们策略 | `registerVirtualModel` 注册 `pi-chains/<chain>`；`route()` 做能力过滤、动态评分与健康选择 |
 | 2 | 单模型内自管重试 | 我们 | attempt 循环 + 退避，不依赖 pi 内置 retry |
 | 3 | 首字看门狗 | 我们 | N 秒无首字 abort 重试；首个内容 token 到达立即停表；空响应重试 |
 | 4 | 失败冷却 + 链内兜底 | 我们 | 重试耗尽 → cooling → 切链下一个重新试；产出内容不重放；用户 abort 全停 |
@@ -81,7 +81,7 @@ pi.registerVirtualModel({
 1. **只拦虚拟模型请求**：只有当前选中 `pi-chains/<chain>` 时才进入重试/冷却/兜底；选物理模型或其它 provider 一律直通官方行为，不做任何包装干扰。
 2. **删掉 `routeChainBySession` 自定义映射**：请求包装层直接从官方选择态 `ctx.model` 得到 chain id，再查 `config.chains[chainId]`。
 3. **`route()` 只管“本轮从链上哪个模型开始”**：
-   - 粘性：`previous` 在链上且健康 → 继续用（保 prompt cache）
+   - 动态评分：样本够了选成功率高、平均首字快的候选（不保留 previous 粘性，虚拟模型为速度选路）；样本不足按链顺序预热
    - `retry`：从 `failed.model` 的下一个健康候选开始
    - 否则：链上第一个健康候选；全冷却则仍用第一个（避免死锁）
    - 请求内重试、耗尽切下一个仍由 executor 做（官方 route 无法中途切流）

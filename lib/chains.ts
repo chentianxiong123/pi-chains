@@ -1,38 +1,90 @@
 import { keyOf } from "./core.js";
 import type { Health } from "./health.js";
+import type { ScoreBoard } from "./score.js";
 
 // ============================================================================
-// lib/chains.ts —— 虚拟模型的选路决策（纯逻辑，可单测）
-// 粘性：上一成功模型健康 → 继续用（保 prompt cache）
-// 重试：从失败模型的下一个健康候选开始
-// 其余：链上第一个健康候选；全冷却则用第一个（避免死锁）
+// lib/chains.ts —— 虚拟模型选路（只属于虚拟模型层）
+// 1. 能力硬过滤：当前请求需要图片 → 候选必须声明支持 image；无候选则明确报错。
+//    thinking 档位不硬过滤：pi 官方会把虚拟模型的 thinkingLevel clamp 到物理模型能力（不误杀非 reasoning 模型）
+// 2. 重试（built-in reason=retry）优先排除 failed 模型
+// 3. 健康：跳过冷却中的候选（全冷却则仍从可用池里选，避免死锁）
+// 4. 动态评分：样本不足的候选先按链顺序预热采样；样本够了按分数选最快/最稳者
+//    （虚拟模型是为了速度选路，不为了缓存锁死模型）
 // ============================================================================
+
+export interface RouteModel {
+	provider: string;
+	id: string;
+	input?: string[];
+	reasoning?: boolean;
+}
 
 export interface RouteLike {
 	reason?: string;
 	previous?: { model: { provider: string; id: string } };
 	failed?: { model: { provider: string; id: string } };
+	thinkingLevel?: string;
+	messages?: readonly any[];
 }
 
-export function pickRouteModel<T extends { provider: string; id: string }>(
+export function requestNeedsImage(request: RouteLike): boolean {
+	for (const m of request.messages ?? []) {
+		const content = (m as any)?.content;
+		if (!Array.isArray(content)) continue;
+		if (content.some((c: any) => c?.type === "image" || c?.type === "image_url")) return true;
+	}
+	return false;
+}
+
+export function modelSupportsRequest(model: RouteModel, request: RouteLike): boolean {
+	if (requestNeedsImage(request)) {
+		if (!Array.isArray(model.input) || !model.input.includes("image")) return false;
+	}
+	return true;
+}
+
+export function pickRouteModel<T extends RouteModel>(
 	request: RouteLike,
 	models: T[],
 	health: Health,
+	scoring?: ScoreBoard,
 ): T {
-	const keys = models.map((m) => keyOf(m));
-	let start = 0;
+	if (models.length === 0) throw new Error("pi-chains: 链上没有可用模型");
 
+	const capable = models.filter((m) => modelSupportsRequest(m, request));
+	if (capable.length === 0) {
+		const need = requestNeedsImage(request) ? "图片" : "当前请求";
+		throw new Error(`pi-chains: 链内没有支持${need}的候选`);
+	}
+
+	// 重试：尽量避开刚失败的候选（若还有其它候选）
+	let pool = capable;
 	if (request.reason === "retry" && request.failed?.model) {
-		const fi = keys.indexOf(keyOf(request.failed.model));
-		if (fi >= 0) start = fi + 1;
-	} else if (request.previous?.model) {
-		const pi = keys.indexOf(keyOf(request.previous.model));
-		if (pi >= 0 && health.isHealthy(keys[pi])) return models[pi];
+		const failedKey = keyOf(request.failed.model);
+		const without = capable.filter((m) => keyOf(m) !== failedKey);
+		if (without.length > 0) pool = without;
 	}
 
-	for (let n = 0; n < models.length; n++) {
-		const idx = (start + n) % models.length;
-		if (health.isHealthy(keys[idx])) return models[idx];
+	const healthy = pool.filter((m) => health.isHealthy(keyOf(m)));
+	const candidates = healthy.length > 0 ? healthy : pool;
+
+	if (scoring) {
+		// 预热：样本不够的候选优先各采几次，否则冷候选永远没机会比较
+		for (const m of candidates) {
+			if (!scoring.hasEnoughSamples(keyOf(m))) return m;
+		}
+		// 动态评分：样本够了，选分数最高者；同分保持链顺序
+		let best = candidates[0];
+		let bestScore = scoring.score(keyOf(best)) ?? -Infinity;
+		for (let i = 1; i < candidates.length; i++) {
+			const s = scoring.score(keyOf(candidates[i])) ?? -Infinity;
+			if (s > bestScore) {
+				best = candidates[i];
+				bestScore = s;
+			}
+		}
+		return best;
 	}
-	return models[start % models.length];
+
+	return candidates[0];
 }
