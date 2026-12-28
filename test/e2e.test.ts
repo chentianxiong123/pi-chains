@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createMockServer, type MockServer } from "./mock-server.js";
 
-const REPO = "/mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-retry-kit";
+const REPO = "/mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-try";
 
 let mock: MockServer;
 let agentDir: string;
@@ -59,7 +59,7 @@ beforeAll(async () => {
 	);
 
 	// 扩展 symlink → 仓库（pi 发现 package.json pi.extensions 加载 pi-resilience）
-	symlinkSync(REPO, join(agentDir, "extensions", "pi-retry-kit"));
+	symlinkSync(REPO, join(agentDir, "extensions", "pi-try"));
 });
 
 afterAll(async () => {

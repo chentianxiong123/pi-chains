@@ -2,7 +2,7 @@
 
 > 日期：2026-11-07
 > 主题：给 pi 编码代理写一个「请求层静默重试 + 首字看门狗 + 熔断 + 自动切模型」插件，把整个摸索过程（结构、工具、坑、决策）变成可复现手册。
-> 仓库：`https://github.com/chentianxiong123/pi-retry-kit`（单插件 `extensions/pi-resilience.ts`，v0.5.0+）
+> 仓库：`https://github.com/chentianxiong123/pi-try`（单插件 `extensions/pi-resilience.ts`，v0.5.0+）
 
 ---
 
@@ -134,8 +134,8 @@ route(request, ctx) => { model: Model<Api>, thinkingLevel, state? }
 
 ```bash
 # 单一来源（推荐）：扩展目录 symlink 到仓库，改仓库即生效
-rm -rf ~/.pi/agent/extensions/pi-retry-kit
-ln -s /mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-retry-kit ~/.pi/agent/extensions/pi-retry-kit
+rm -rf ~/.pi/agent/extensions/pi-try
+ln -s /mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-try ~/.pi/agent/extensions/pi-try
 # 配置
 ~/.pi/pi-resilience.json   # 分节 retry/ttft/breaker/fallback，每节可独立开关
 ```

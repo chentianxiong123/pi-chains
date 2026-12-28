@@ -1,6 +1,6 @@
 # 实用性方向重构计划（baseline-20261228 之后）
 
-> 背景：pi-retry-kit v0.7.x 功能全，但执行层与 pi-ai 接口没真正接通
+> 背景：pi-try v0.7.x 功能全，但执行层与 pi-ai 接口没真正接通
 > （`produce()` 不透传 options → TTFT abort 和 onResponse 都是摆设），
 > 且配置面偏大（虚拟模型、allowlist/denylist、按模型 glob 覆盖）。
 > 用户实际场景：**固定一个主模型 + 一个备用模型兜底**。

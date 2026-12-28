@@ -1,4 +1,4 @@
-# pi-retry-kit
+# pi-try
 
 > **pi 工具包**，当前含两个扩展：
 >
@@ -17,10 +17,10 @@ pi 内置 retry 只按「错误」分类重试，且把 `insufficient_quota` / `
 ## 安装
 
 ```bash
-pi install git:github.com/chentianxiong123/pi-retry-kit
+pi install git:github.com/chentianxiong123/pi-try
 ```
 
-> 或本地：`pi -e ./pi-retry-kit`。
+> 或本地：`pi -e ./pi-try`。
 
 ## 配置 `~/.pi/pi-resilience.json`
 
