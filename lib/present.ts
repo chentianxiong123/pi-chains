@@ -5,8 +5,8 @@ import { parseModelRef } from "./core.js";
 // ============================================================================
 // lib/present.ts —— 呈现层
 // 只有两个位置：
-//   1. setStatus("pi-try", ...)      footer/状态栏常驻一行（虚拟链 → 当前物理模型）
-//   2. setWidget("pi-try", lines)    回退链明细（pi-web 底部可展开 / TUI 编辑器上方）
+//   1. setStatus("pi-chains", ...)      footer/状态栏常驻一行（虚拟链 → 当前物理模型）
+//   2. setWidget("pi-chains", lines)    回退链明细（pi-web 底部可展开 / TUI 编辑器上方）
 // 所有 ctx 访问都 try/catch，stale ctx 静默放弃，绝不拖垮请求。
 // ============================================================================
 
@@ -29,7 +29,7 @@ export interface Presenter {
 	dispose(): void;
 }
 
-const VIRTUAL_PROVIDER = "pi-try";
+const VIRTUAL_PROVIDER = "pi-chains";
 
 function iconOf(state: ChainItemState): string {
 	switch (state) {
@@ -68,23 +68,23 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 			const active = items.find((it) => it.state === "active" || it.state === "retrying") ?? items[0];
 			// 物理模型直选（无链）：正常请求保持普通选择态，只在发生重试/异常时才显示重试状态
 			if (!chainId && !showsRetryDetail()) {
-				return selection ? `pi-try: ${selection.provider}/${selection.id}` : undefined;
+				return selection ? `pi-chains: ${selection.provider}/${selection.id}` : undefined;
 			}
-			let line = `${chainId ? `pi-try/${chainId}` : "pi-try"} → ${active.label}`;
+			let line = `${chainId ? `pi-chains/${chainId}` : "pi-chains"} → ${active.label}`;
 			if (active.attempts && active.max) line += ` (${active.attempts}/${active.max})`;
 			if (active.note) line += `（${active.note}）`;
 			const coolingCount = items.filter((it) => it.state === "cooling").length;
 			if (coolingCount > 0) line += ` | 冷却 ${coolingCount}`;
 			return line;
 		}
-		if (selection) return `pi-try: ${selection.provider}/${selection.id}`;
+		if (selection) return `pi-chains: ${selection.provider}/${selection.id}`;
 		return undefined;
 	}
 
 	function widgetLines(): string[] | undefined {
 		if (items.length === 0) return undefined;
 		if (!chainId && !showsRetryDetail()) return undefined;
-		const lines = [chainId ? `pi-try/${chainId} 回退链` : "pi-try 单模型重试"];
+		const lines = [chainId ? `pi-chains/${chainId} 回退链` : "pi-chains 单模型重试"];
 		for (const it of items) {
 			let detail = "";
 			if (it.state === "active" || it.state === "retrying") {
@@ -113,11 +113,11 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 		if (!isUi(target)) return;
 		try {
 			const status = statusLine();
-			if (status) target.ui.setStatus("pi-try", status);
-			else target.ui.setStatus("pi-try", undefined);
+			if (status) target.ui.setStatus("pi-chains", status);
+			else target.ui.setStatus("pi-chains", undefined);
 			const widget = widgetLines();
-			if (widget) target.ui.setWidget("pi-try", widget, { placement: "aboveEditor" });
-			else target.ui.setWidget("pi-try", undefined);
+			if (widget) target.ui.setWidget("pi-chains", widget, { placement: "aboveEditor" });
+			else target.ui.setWidget("pi-chains", undefined);
 		} catch {
 			ctxRef = undefined;
 		}
@@ -174,11 +174,11 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 			if (target?.hasUI === true) return; // TUI/web 由 status/widget 说话
 			let line: string | undefined;
 			if (kind === "recovered" && attempts && attempts > 1) {
-				line = `[pi-try] ${label} 重试 ${attempts - 1} 次后恢复`;
+				line = `[pi-chains] ${label} 重试 ${attempts - 1} 次后恢复`;
 			} else if (kind === "failover") {
-				line = `[pi-try] ${label}`;
+				line = `[pi-chains] ${label}`;
 			} else if (kind === "error") {
-				line = `[pi-try] ${label}`;
+				line = `[pi-chains] ${label}`;
 			}
 			if (!line) return;
 			try { process.stderr.write(line + "\n"); } catch { /* ignore */ }
@@ -188,8 +188,8 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 			const target = ctxRef;
 			ctxRef = undefined;
 			if (target && isUi(target)) {
-				try { target.ui.setWidget("pi-try", undefined); } catch { /* ignore */ }
-				try { target.ui.setStatus("pi-try", undefined); } catch { /* ignore */ }
+				try { target.ui.setWidget("pi-chains", undefined); } catch { /* ignore */ }
+				try { target.ui.setStatus("pi-chains", undefined); } catch { /* ignore */ }
 				try { target.ui.setWorkingMessage?.(); } catch { /* ignore */ }
 			}
 			selection = undefined;

@@ -11,7 +11,7 @@ function makeCtx(hasUI = true, mode = "tui") {
 		statuses, widgets, working,
 		ctx: {
 			hasUI, mode,
-			model: { provider: "pi-try", id: "auto" },
+			model: { provider: "pi-chains", id: "auto" },
 			ui: {
 				setStatus: (k: string, v: string | undefined) => statuses.push([k, v]),
 				setWidget: (k: string, v: string[] | undefined) => widgets.push([k, v]),
@@ -32,9 +32,9 @@ describe("presenter：底部一行 + 链 widget", () => {
 		const p = createPresenter(config, health);
 		const { ctx, statuses, widgets } = makeCtx();
 		p.attach(ctx);
-		expect(statuses.at(-1)?.[1]).toContain("pi-try/auto");
+		expect(statuses.at(-1)?.[1]).toContain("pi-chains/auto");
 		const w = widgets.at(-1)?.[1];
-		expect(w?.[0]).toContain("pi-try/auto 回退链");
+		expect(w?.[0]).toContain("pi-chains/auto 回退链");
 		expect(w?.join("\n")).toContain("cpa/a");
 		expect(w?.join("\n")).toContain("cpa/b");
 	});
@@ -53,7 +53,7 @@ describe("presenter：底部一行 + 链 widget", () => {
 			],
 		});
 		const status = statuses.at(-1)?.[1] ?? "";
-		expect(status).toContain("pi-try/auto → cpa/a (2/3)");
+		expect(status).toContain("pi-chains/auto → cpa/a (2/3)");
 		expect(status).toContain("错误(HTTP 500)");
 		expect(status).toContain("冷却 1");
 		const w = widgets.at(-1)?.[1]?.join("\n") ?? "";
@@ -87,7 +87,7 @@ describe("presenter：底部一行 + 链 widget", () => {
 		} finally {
 			(process.stderr as any).write = orig;
 		}
-		expect(lines.join("")).toContain("[pi-try] cpa/a 重试 2 次后恢复");
+		expect(lines.join("")).toContain("[pi-chains] cpa/a 重试 2 次后恢复");
 		const t = lines.join("");
 		expect(t).not.toContain("一次成功");
 		expect(t).toContain("切到 cpa/b");

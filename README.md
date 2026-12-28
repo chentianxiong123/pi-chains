@@ -1,33 +1,33 @@
-# pi-retry-kit
+# pi-chains
 
-> 单插件 **pi-try**：独立的重试层 + 用户自愿配置的虚拟模型回退链。两者解耦：
+> 单插件 **pi-chains**：独立的重试层 + 用户自愿配置的虚拟模型回退链。两者解耦：
 > **重试**只对同一个模型重试（物理模型直选也能用，不切模型、不冷却）；**虚拟模型**才带链、冷却和耗尽切下一个。
 > 不注入消息、不依赖 pi 内置 retry、不透传失败候选的输出；内容一旦产出绝不重放。
 
 ## 它做什么
 
-在 `~/.pi/pi-try.json` 里配若干条回退链，每条链注册成一个**虚拟模型** `pi-try/<chain>`（链 = 虚拟模型）：
+在 `~/.pi/pi-chains.json` 里配若干条回退链，每条链注册成一个**虚拟模型** `pi-chains/<chain>`（链 = 虚拟模型）：
 
-- **虚拟模型**：`/model` 里可选 `pi-try/auto`，pi 每次请求前调 `route()` 选一个真实物理模型；内置 footer 会显示 `auto → 实际物理模型`。
+- **虚拟模型**：`/model` 里可选 `pi-chains/auto`，pi 每次请求前调 `route()` 选一个真实物理模型；内置 footer 会显示 `auto → 实际物理模型`。
 - **单模型内重试**：自己跑 attempt 循环，指数退避；默认最多 3 次。**首字看门狗**（默认 20s）在首个 token 到达时立即停表；空响应也重试。
 - **冷却**：该模型重试耗尽 → 进入 cooling（默认 120s），切到链上下一个模型，从第 1 次重新试。冷却到期自动恢复，成功一次提前清除。
 - **粘性**：上一成功模型健康时后续请求继续用它（保 prompt cache）；失败/冷却后才沿链往下走。
 - **不重放**：已产出内容后出错直接上交错误；用户 abort 立刻停，不冷却、不切模型。
 - **呈现**：底部一行 `setStatus`（虚拟链 → 当前物理模型 + 重试/冷却）；
   可展开 `setWidget` 明细（pi-web 在底部状态区，官方 TUI 在编辑器上方）。
-- **`/pi-try`**：查看链/冷却/会话统计；`/pi-try reset` 清除冷却。
+- **`/pi-chains`**：查看链/冷却/会话统计；`/pi-chains reset` 清除冷却。
 
 > 和 pi 内置 retry 的关系：插件在请求层自管重试；**建议在 `~/.pi/agent/settings.json` 把 `retry.enabled` 设为 `false`**，避免插件终局失败后内置 retry 再整轮重跑一遍。
 
 ## 安装
 
 ```bash
-pi install git:github.com/chentianxiong123/pi-retry-kit
+pi install git:github.com/chentianxiong123/pi-chains
 ```
 
-本地调试：symlink 到 `~/.pi/agent/extensions/`，或 `pi -e ./pi-retry-kit`。
+本地调试：symlink 到 `~/.pi/agent/extensions/`，或 `pi -e ./pi-chains`。
 
-## 配置 `~/.pi/pi-try.json`
+## 配置 `~/.pi/pi-chains.json`
 
 ```json
 {
@@ -49,13 +49,13 @@ pi install git:github.com/chentianxiong123/pi-retry-kit
 |---|---|---|
 | `enabled` | `true` | 插件总开关 |
 | `showStatus` | `true` | 是否显示底部状态行/链 widget/非 UI stderr 提示 |
-| `chains` | `{}` | 虚拟模型 id → 候选链 `["provider/model", ...]`；每条注册成虚拟模型 `pi-try/<id>`。留空则不注册虚拟模型；重试仍对所有模型生效 |
+| `chains` | `{}` | 虚拟模型 id → 候选链 `["provider/model", ...]`；每条注册成虚拟模型 `pi-chains/<id>`。留空则不注册虚拟模型；重试仍对所有模型生效 |
 | `retry.maxAttempts` | `3` | **每个模型内**最大尝试次数（含首次） |
 | `retry.backoff` | 3000/60000/2/0.1 | 基础延迟 / 上限 / 指数倍数 / 抖动 |
 | `ttft.firstTokenTimeoutMs` | `20000` | 首字看门狗毫秒；`0` 关闭。首字到达即停表 |
 | `cooling.cooldownMs` | `120000` | 模型失败后冷却毫秒；`0` 不冷却 |
 
-环境变量：`PI_TRY_CONFIG`（覆盖配置文件路径）、`PI_TRY_DEBUG`（stderr 调试日志）。
+环境变量：`PI_CHAINS_CONFIG`（覆盖配置文件路径）、`PI_CHAINS_DEBUG`（stderr 调试日志）。
 
 ## 失败分类（简化版）
 
@@ -76,7 +76,7 @@ pi install git:github.com/chentianxiong123/pi-retry-kit
 
 ## 双运行时适配
 
-- **pi-rust（0.13.x）**：`getProvider` 只给 `id/name/auth`，用 `pi.registerProvider(apiProviderName, { api, streamSimple })` 覆盖 catalog 中各模型 API 的流实现（重试对所有模型生效），内部调用 `@earendil-works/pi-ai` 的内置 `streamSimpleXxx` 直通防递归。选中虚拟模型（`ctx.model` 是 `pi-try/<id>`）时走链组合；物理模型直选只做单模型重试。
+- **pi-rust（0.13.x）**：`getProvider` 只给 `id/name/auth`，用 `pi.registerProvider(apiProviderName, { api, streamSimple })` 覆盖 catalog 中各模型 API 的流实现（重试对所有模型生效），内部调用 `@earendil-works/pi-ai` 的内置 `streamSimpleXxx` 直通防递归。选中虚拟模型（`ctx.model` 是 `pi-chains/<id>`）时走链组合；物理模型直选只做单模型重试。
 - **JS 版 pi（1.10.x）**：provider 对象带 `stream/streamSimple`，直接包装并 `registerProvider(base)`。
 
 ## 测试（全部假测，不调真实模型）

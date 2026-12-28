@@ -1,8 +1,8 @@
-# pi 插件制作思路 —— 从 pi-try 实战沉淀
+# pi 插件制作思路 —— 从 pi-chains 实战沉淀
 
 > 日期：2026-11-07
 > 主题：给 pi 编码代理写一个「请求层静默重试 + 首字看门狗 + 熔断 + 自动切模型」插件，把整个摸索过程（结构、工具、坑、决策）变成可复现手册。
-> 仓库：`https://github.com/chentianxiong123/pi-retry-kit`（单插件 `extensions/pi-try.ts`，v0.5.0+）
+> 仓库：`https://github.com/chentianxiong123/pi-chains`（单插件 `extensions/pi-chains.ts`，v0.5.0+）
 
 ---
 
@@ -13,7 +13,7 @@
 - **无感**：不注入消息、不用 `pi.sendMessage`、不依赖 pi 内置 retry —— 模型和 pi 全程无感知，对话流「看起来就是一条正常流」；
 - **无缝**：切模型时透传同一个对话上下文（`TranscriptContext`），备用模型接着写，不重复 `start`、不污染输出。
 
-最终归一成**一个插件 `pi-try`**（一开始是 pi-retry / pi-ttft / pi-breaker 三个独立扩展，后来合并），因为三者共享同一套熔断器/配置/统计，耦合成一个系统才自洽。
+最终归一成**一个插件 `pi-chains`**（一开始是 pi-retry / pi-ttft / pi-breaker 三个独立扩展，后来合并），因为三者共享同一套熔断器/配置/统计，耦合成一个系统才自洽。
 
 ---
 
@@ -36,7 +36,7 @@ pi 启动
 ```
 
 - `~/.pi/agent` 在我机器上是 symlink → `/mnt/shared/.pi/agent`，所以实际扩展目录是 `/mnt/shared/.pi/agent/extensions/`；
-- **本地开发最简单**：把整个仓库目录放进 `extensions/`（或 symlink 过去），pi 读它的 `package.json` → `pi.extensions: ["./extensions/pi-try.ts"]` 自动加载。
+- **本地开发最简单**：把整个仓库目录放进 `extensions/`（或 symlink 过去），pi 读它的 `package.json` → `pi.extensions: ["./extensions/pi-chains.ts"]` 自动加载。
 
 ### 扩展文件形态
 
@@ -74,7 +74,7 @@ let resolutionOptions = usesEmbeddedModules
 |---|---|
 | `pi.registerVirtualModel({provider,id,name,thinkingLevels,route})` | **虚拟模型**：选模型与 dispatch 分离，route 每请求选物理模型 |
 | `pi.on("session_start"/"model_select"/"turn_end"/"session_before_switch|shutdown|fork|compact", ...)` | 生命周期事件 |
-| `pi.registerCommand("pi-try", {description, handler})` | `/pi-try` 命令（`ctx.ui.notify()` 弹状态） |
+| `pi.registerCommand("pi-chains", {description, handler})` | `/pi-chains` 命令（`ctx.ui.notify()` 弹状态） |
 | `ctx.ui.setStatus(key, text)` | **footer 常驻状态条**（不注入消息） |
 | `ctx.modelRegistry.find(provider, model)` / `.getProvider()` | 查模型 / provider |
 | `ctx.ui.notify(msg, "info")` | 弹通知 |
@@ -113,8 +113,8 @@ route(request, ctx) => { model: Model<Api>, thinkingLevel, state? }
 
 | 工具 | 版本 | 用途 | 关键命令 |
 |---|---|---|---|
-| pi | 1.4.0 | 宿主（加载扩展） | `pi --print "..."`、`pi --print --mode json --model pi-try/auto "..."` |
-| bun | 当前 | 构建/跑 TS | `bun build extensions/pi-try.ts --external '@earendil-works/*' --external 'node:*' --target=bun` |
+| pi | 1.4.0 | 宿主（加载扩展） | `pi --print "..."`、`pi --print --mode json --model pi-chains/auto "..."` |
+| bun | 当前 | 构建/跑 TS | `bun build extensions/pi-chains.ts --external '@earendil-works/*' --external 'node:*' --target=bun` |
 | tsc | 严格 | 类型检查 | `tsc -p tsconfig.check.json`（paths 指向 pi 的 .d.ts） |
 | jiti | pi 内建 | 加载扩展 | 无需单独装 |
 | git | — | 版本管理 | tag / push |
@@ -134,10 +134,10 @@ route(request, ctx) => { model: Model<Api>, thinkingLevel, state? }
 
 ```bash
 # 单一来源（推荐）：扩展目录 symlink 到仓库，改仓库即生效
-rm -rf ~/.pi/agent/extensions/pi-retry-kit
-ln -s /mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-retry-kit ~/.pi/agent/extensions/pi-retry-kit
+rm -rf ~/.pi/agent/extensions/pi-chains
+ln -s /mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-chains ~/.pi/agent/extensions/pi-chains
 # 配置
-~/.pi/pi-try.json   # 分节 retry/ttft/breaker/fallback，每节可独立开关
+~/.pi/pi-chains.json   # 分节 retry/ttft/breaker/fallback，每节可独立开关
 ```
 
 ---
@@ -155,17 +155,17 @@ ln -s /mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-retry-kit ~/.pi/a
 # 4) 验证加载（print mode，走一次真实小请求）：
 pi --print "Reply with exactly: OK"
 # 5) 验证虚拟模型 route：
-pi --print --mode json --model pi-try/auto "Reply with exactly: OK"
+pi --print --mode json --model pi-chains/auto "Reply with exactly: OK"
 #    看输出 NDJSON 里 assistant 消息的 provider/model = 实际 dispatch 的物理模型
 # 6) 严格类型 + 构建：
-tsc -p tsconfig.check.json && bun build extensions/pi-try.ts --external '@earendil-works/*' --external 'node:*' --target=bun
-# 7) 交互验证（TUI）：/model 选 pi-try/auto → footer 秒表 + 状态条
+tsc -p tsconfig.check.json && bun build extensions/pi-chains.ts --external '@earendil-works/*' --external 'node:*' --target=bun
+# 7) 交互验证（TUI）：/model 选 pi-chains/auto → footer 秒表 + 状态条
 ```
 
 **本插件的请求级联（核心逻辑）**：
 
 ```
-用户选 pi-try/auto（虚拟模型）
+用户选 pi-chains/auto（虚拟模型）
   pi → route() 每请求按电路选物理模型：
         主健康 → 主；主熔断 → 第一个健康备用
         continuation 且 previous 健康 → 保留 previous（prompt cache）
@@ -211,7 +211,7 @@ tsc -p tsconfig.check.json && bun build extensions/pi-try.ts --external '@earend
 ### 坑 4：`--print` 默认用 defaultModel，不走 route
 
 - **现象**：`pi --print "..."` 走的是 settings 里 `defaultModel`（物理模型），**不会**走虚拟模型 route；
-- **解法**：必须 `--model pi-try/auto` 才触发 route；用 `--mode json` 看 NDJSON 里 assistant 消息的 `provider/model` 确认实际 dispatch 的物理模型。
+- **解法**：必须 `--model pi-chains/auto` 才触发 route；用 `--mode json` 看 NDJSON 里 assistant 消息的 `provider/model` 确认实际 dispatch 的物理模型。
 
 ### 坑 5：print mode 没有 footer（setStatus 不存在）
 
@@ -235,7 +235,7 @@ tsc -p tsconfig.check.json && bun build extensions/pi-try.ts --external '@earend
 - `tsc` 严格检查：`exit=0`；
 - `bun build`：OK；
 - `pi --print "Reply with exactly: PONG"` → `PONG`（扩展加载成功 + 包装不破坏请求）；
-- `pi --print --mode json --model pi-try/auto "..."` → NDJSON 里 assistant 消息 `provider=sensenova, model=sensenova-6.8-flash-lite`（**route 选主模型生效 + pi 统计记物理模型**）；
+- `pi --print --mode json --model pi-chains/auto "..."` → NDJSON 里 assistant 消息 `provider=sensenova, model=sensenova-6.8-flash-lite`（**route 选主模型生效 + pi 统计记物理模型**）；
 - **熔断后自动切备用**：同一进程两个 turn，turn1 主模型失败，turn2 assistant 消息 `provider=sensenova`（备用）——**route 熔断后切备用**；
 - 注意：熔断状态在**内存**，跨 `--print` 进程不保留（每个 --print 是新进程，测跨请求切换需同一进程多 turn 或交互会话）。
 
@@ -248,7 +248,7 @@ tsc -p tsconfig.check.json && bun build extensions/pi-try.ts --external '@earend
 | 切模型机制 | **官方虚拟模型 `route()`** | 否决了 `pi.setModel` hack（turn_end 显式切换：UI 可见但那单 usage 记主模型、统计不准）。route() 是官方一等公民，**选择（虚拟）与 dispatch（物理）分离**，assistant message 记物理模型 → 统计天然对、用户无感 |
 | 重试归属 | **自管重试循环**（请求层包装） | 不依赖 pi 内置 retry；不注入消息（pi-quiver 的 provider-stall-watchdog 会 `sendMessage` 注入合成消息，违反无感） |
 | 熔断语义 | `failureThreshold=1` + **只可重试类计熔断** | 重试耗尽 = 模型判死刑，一次即熔断；400/鉴权/未知不熔断（换模型无用） |
-| 模块形态 | **一仓一包单插件**（归一 pi-try） | 最初 pi-retry/pi-ttft/pi-breaker 三扩展，后归一——三者共享熔断器/配置/统计，耦合成一个系统才自洽 |
+| 模块形态 | **一仓一包单插件**（归一 pi-chains） | 最初 pi-retry/pi-ttft/pi-breaker 三扩展，后归一——三者共享熔断器/配置/统计，耦合成一个系统才自洽 |
 | 切模型可见性 | 容忍非无缝 → **route 无缝** | 先接受 `setModel` 可见切换，后找到官方 route 无缝钩子，推翻 |
 | 验证方式 | `--print`/`--mode json` 一次性 | `--help` 无效；TUI 秒表只能肉眼 |
 
@@ -256,7 +256,7 @@ tsc -p tsconfig.check.json && bun build extensions/pi-try.ts --external '@earend
 
 ## ⑧ 未解之谜 / 下一步岔路
 
-- **熔断状态不持久**：电路状态在内存，重启 pi 丢失。可做「熔断状态持久化」（写 `~/.pi/pi-try-state.json`，启动恢复）——让跨进程/重启仍记得哪个模型熔断；
+- **熔断状态不持久**：电路状态在内存，重启 pi 丢失。可做「熔断状态持久化」（写 `~/.pi/pi-chains-state.json`，启动恢复）——让跨进程/重启仍记得哪个模型熔断；
 - **TUI 秒表跳动未亲眼验证**：print mode 无 footer，我只验证了「不崩 + 回合正常」，TUI 里的跳动效果需要用户在交互会话里确认；
 - **如何可靠触发真实熔断**：改 baseUrl 会 401（鉴权不熔断），挂起模型慢——真实场景是网络故障/配额，测试环境难复现；
 - **wrapper 同请求切换 vs route 下一请求切换**：route 主要负责「下一请求」切换；pi 内置 retry 触发 `route(reason="retry")` 时也能同请求切。配额类（pi 不重试）→ wrapper 静默重试耗尽 → 该请求失败 → 下一请求 route 用备用。这里「过渡请求失败」是已知取舍；
@@ -269,7 +269,7 @@ tsc -p tsconfig.check.json && bun build extensions/pi-try.ts --external '@earend
 > 原 815 行单文件拆成 6 层模块（`3685d1a`），**行为不变**，只是职责解耦。想给 pi 插件做分层，照这个边界切：
 
 ```
-extensions/pi-try.ts   ← 接入层（入口）：wrapProvider + route + 事件 + 命令，只做组装
+extensions/pi-chains.ts   ← 接入层（入口）：wrapProvider + route + 事件 + 命令，只做组装
 lib/config.ts                 ← 配置层：类型 + 默认值 + 加载（deep merge）
 lib/core.ts                   ← 纯决策/工具层：sleep/pattern/事件判定 +
                                   shouldRetry/computeDelay/ttftTimeoutFor（无状态纯函数）

@@ -6,7 +6,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/pi-try.js";
+import factory from "../extensions/pi-chains.js";
 
 interface RegistrationLog {
 	events: string[];
@@ -29,26 +29,26 @@ function createApiStub(): { api: ExtensionAPI; log: RegistrationLog } {
 let cfgFile: string;
 
 beforeAll(() => {
-	cfgFile = join(tmpdir(), `pi-try-smoke-${process.pid}.json`);
+	cfgFile = join(tmpdir(), `pi-chains-smoke-${process.pid}.json`);
 	writeFileSync(cfgFile, JSON.stringify({
 		enabled: true,
 		chains: { auto: ["fake/m1", "fake/m2"] },
 	}));
-	process.env.PI_TRY_CONFIG = cfgFile;
+	process.env.PI_CHAINS_CONFIG = cfgFile;
 });
 
 afterAll(() => {
-	delete process.env.PI_TRY_CONFIG;
+	delete process.env.PI_CHAINS_CONFIG;
 	rmSync(cfgFile, { force: true });
 });
 
-describe("pi-try 注册表面", () => {
-	test("注册虚拟模型 pi-try/auto + /pi-try 命令 + 生命周期事件", () => {
+describe("pi-chains 注册表面", () => {
+	test("注册虚拟模型 pi-chains/auto + /pi-chains 命令 + 生命周期事件", () => {
 		const { api, log } = createApiStub();
 		factory(api);
-		expect(log.virtualModels.map((v) => `${v.provider}/${v.id}`)).toEqual(["pi-try/auto"]);
+		expect(log.virtualModels.map((v) => `${v.provider}/${v.id}`)).toEqual(["pi-chains/auto"]);
 		expect(typeof log.virtualModels[0].route).toBe("function");
-		expect(log.commands).toContain("pi-try");
+		expect(log.commands).toContain("pi-chains");
 		for (const ev of ["session_start", "model_select", "session_before_switch", "session_shutdown", "session_before_fork", "session_before_compact"]) {
 			expect(log.events, `应监听 ${ev}`).toContain(ev);
 		}

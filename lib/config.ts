@@ -4,14 +4,14 @@ import { homedir } from "node:os";
 
 // ============================================================================
 // lib/config.ts —— 配置层
-// 职责：配置结构 + 默认值 + 从 ~/.pi/pi-try.json 加载（deep merge）。
+// 职责：配置结构 + 默认值 + 从 ~/.pi/pi-chains.json 加载（deep merge）。
 // 纯配置，无运行时状态。
 // ============================================================================
 
 export interface ResilienceConfig {
 	enabled: boolean;
 	showStatus: boolean;
-	/** 命名回退链：链 id -> ["provider/model", ...]；每条链注册成虚拟模型 pi-try/<id> */
+	/** 命名回退链：链 id -> ["provider/model", ...]；每条链注册成虚拟模型 pi-chains/<id> */
 	chains: Record<string, string[]>;
 	retry: {
 		maxAttempts: number;
@@ -44,7 +44,7 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 };
 
 function configPath(): string {
-	return process.env.PI_TRY_CONFIG ?? join(homedir(), ".pi", "pi-try.json");
+	return process.env.PI_CHAINS_CONFIG ?? join(homedir(), ".pi", "pi-chains.json");
 }
 
 function deep<T>(base: T, patch: unknown): T {

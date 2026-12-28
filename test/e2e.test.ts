@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createMockServer, type MockServer } from "./mock-server.js";
 
-const REPO = "/mnt/shared/pi-retry-kit";
+const REPO = "/mnt/shared/pi-chains";
 
 function makeEnv(agentDir: string, configFile: string): Record<string, string | undefined> {
 	const env: Record<string, string | undefined> = { ...process.env };
@@ -19,7 +19,7 @@ function makeEnv(agentDir: string, configFile: string): Record<string, string | 
 	}
 	env.PI_CODING_AGENT_DIR = agentDir;
 	env.PI_CODING_AGENT_SESSION_DIR = join(agentDir, "sessions");
-	env.PI_TRY_CONFIG = configFile;
+	env.PI_CHAINS_CONFIG = configFile;
 	return env;
 }
 
@@ -54,7 +54,7 @@ async function runCase(options: {
 		join(agentDir, "settings.json"),
 		JSON.stringify({ defaultProvider: "fake", defaultModel: "primary", retry: { enabled: false } }),
 	);
-	const configFile = join(tmpdir(), `pi-try-e2e-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+	const configFile = join(tmpdir(), `pi-chains-e2e-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
 	writeFileSync(
 		configFile,
 		JSON.stringify({
@@ -68,12 +68,12 @@ async function runCase(options: {
 			cooling: { cooldownMs: 60_000 },
 		}),
 	);
-	symlinkSync(REPO, join(agentDir, "extensions", "pi-retry-kit"));
+	symlinkSync(REPO, join(agentDir, "extensions", "pi-chains"));
 
 	const env = makeEnv(agentDir, configFile);
 	const child = spawn(
 		"pi",
-		["--print", "--no-extensions", "-e", `${REPO}/extensions/pi-try.ts`, "--model", options.model ?? "pi-try/auto", "Reply with exactly: PONG"],
+		["--print", "--no-extensions", "-e", `${REPO}/extensions/pi-chains.ts`, "--model", options.model ?? "pi-chains/auto", "Reply with exactly: PONG"],
 		{ env, stdio: ["ignore", "pipe", "pipe"] },
 	);
 	let out = "";

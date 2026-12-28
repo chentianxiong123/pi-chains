@@ -142,7 +142,7 @@ export function createExecutor(deps: {
 						views[i].max = max;
 						if (attempt === 1) views[i].note = undefined;
 						paint();
-						setWorking(`pi-try: 正在 ${cand.label}（${attempt}/${max}）`);
+						setWorking(`pi-chains: 正在 ${cand.label}（${attempt}/${max}）`);
 					},
 					onRetryScheduled: (attempt, max, why, delayMs) => {
 						views[i].state = "retrying";
@@ -150,7 +150,7 @@ export function createExecutor(deps: {
 						views[i].max = max;
 						views[i].note = `${why}，等 ${Math.max(1, Math.round(delayMs / 1000))}s`;
 						paint();
-						setWorking(`pi-try: ${cand.label} 重试 ${attempt + 1}/${max}（${why}，等 ${Math.max(1, Math.round(delayMs / 1000))}s）`);
+						setWorking(`pi-chains: ${cand.label} 重试 ${attempt + 1}/${max}（${why}，等 ${Math.max(1, Math.round(delayMs / 1000))}s）`);
 					},
 				};
 
@@ -210,9 +210,9 @@ export function createExecutor(deps: {
 						errors.push(`${cand.label}: ${res.error}（试 ${res.attempts} 次 [${res.kind}]）`);
 						if (chainMode && i + 1 < chain.length) {
 							stats.failedOver++;
-							const prefix = chainId ? `pi-try/${chainId} ` : "";
+							const prefix = chainId ? `pi-chains/${chainId} ` : "";
 							presenter.announce("failover", `${prefix}${cand.label} 不可用，切到 ${chain[i + 1].label}`, undefined, ctx);
-							setWorking(`pi-try: 已切到 ${chain[i + 1].label}`);
+							setWorking(`pi-chains: 已切到 ${chain[i + 1].label}`);
 							debug(`failover ${cand.label} -> ${chain[i + 1].label}`);
 						}
 						continue;

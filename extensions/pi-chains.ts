@@ -15,11 +15,11 @@ import { pickRouteModel } from "../lib/chains.js";
 import { debug, keyOf, parseModelRef } from "../lib/core.js";
 
 // ============================================================================
-// extensions/pi-try.ts —— 接入层
+// extensions/pi-chains.ts —— 接入层
 // 方向：重试与虚拟模型解耦。
 //   - 重试：通用单模型能力（lib/retry.ts），物理模型直选也有，不切模型、不冷却
-//   - 虚拟模型：用户配置的回退链（config.chains.<id> === 虚拟模型 pi-try/<id>）
-//       仅当官方选择态 ctx.model 是 pi-try/<id> 时，才走链循环 + 冷却 + 切候选
+//   - 虚拟模型：用户配置的回退链（config.chains.<id> === 虚拟模型 pi-chains/<id>）
+//       仅当官方选择态 ctx.model 是 pi-chains/<id> 时，才走链循环 + 冷却 + 切候选
 //   - route()：只管本轮从链上哪个物理模型开始（不实现重试）
 //   - 不劫持用户模型选择；链外不自动切模型
 // 双运行时接入：
@@ -28,7 +28,7 @@ import { debug, keyOf, parseModelRef } from "../lib/core.js";
 //   - JS pi 1.10：直接包装 provider 对象的 stream/streamSimple
 // ============================================================================
 
-const VIRTUAL_PROVIDER = "pi-try";
+const VIRTUAL_PROVIDER = "pi-chains";
 
 const BUILTIN_STREAM_EXPORT: Record<string, string> = {
 	"openai-completions": "streamSimpleOpenAICompletions",
@@ -44,7 +44,7 @@ const BUILTIN_STREAM_EXPORT: Record<string, string> = {
 export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
 	if (!config.enabled) {
-		debug("pi-try disabled");
+		debug("pi-chains disabled");
 		return;
 	}
 
@@ -83,7 +83,7 @@ export default function (pi: ExtensionAPI) {
 		return resolveModels(ctx, specs).map((m) => ({ provider: m.provider, id: m.id }));
 	}
 
-	/** 链 id 直接来自官方选择态：ctx.model 是虚拟模型 pi-try/<id> 才有链；物理模型直选返回 undefined */
+	/** 链 id 直接来自官方选择态：ctx.model 是虚拟模型 pi-chains/<id> 才有链；物理模型直选返回 undefined */
 	function currentChainId(ctx: any): string | undefined {
 		const m = ctx?.model;
 		if (!m || m.provider !== VIRTUAL_PROVIDER) return undefined;
@@ -99,16 +99,16 @@ export default function (pi: ExtensionAPI) {
 		pi.registerVirtualModel({
 			provider: VIRTUAL_PROVIDER,
 			id: chainId,
-			name: `pi-try ${chainId}`,
+			name: `pi-chains ${chainId}`,
 			thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
 			input: ["text", "image"],
 			route(request: ModelRouteRequest, ctx: ExtensionContext): ModelRoute {
 				const models = resolveModels(ctx, specs);
 				if (models.length === 0) {
-					throw new Error(`pi-try/${chainId}: 链上没有可用模型（检查配置里的 provider/model）`);
+					throw new Error(`pi-chains/${chainId}: 链上没有可用模型（检查配置里的 provider/model）`);
 				}
 				const chosen = pickRouteModel(request, models, health);
-				debug(`route pi-try/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
+				debug(`route pi-chains/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
 				return { model: chosen, thinkingLevel: request.thinkingLevel };
 			},
 		});
@@ -138,7 +138,7 @@ export default function (pi: ExtensionAPI) {
 		if (!wrappedApis.has(api) && typeof ns.streamSimple === "function") {
 			return ns.streamSimple(model, context, options);
 		}
-		throw new Error(`pi-try: 没有可用的内置流实现（api=${api}）`);
+		throw new Error(`pi-chains: 没有可用的内置流实现（api=${api}）`);
 	}
 
 	function callBuiltinForRef(ctx: any, mi: ModelRef, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
@@ -179,7 +179,7 @@ export default function (pi: ExtensionAPI) {
 		if (!api || wrappedApis.has(api)) return;
 		if (!hasBuiltinStream(api)) { debug(`wrapApi ${api}: no builtin stream export, skip`); return; }
 		wrappedApis.add(api);
-		const providerName = `pi-try-api-${api.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+		const providerName = `pi-chains-api-${api.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 		pi.registerProvider(providerName, {
 			api,
 			streamSimple: (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
@@ -307,23 +307,23 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_fork", () => { presenter.dispose(); });
 	pi.on("session_before_compact", () => { presenter.dispose(); });
 
-	// ---- /pi-try 命令 ----
-	pi.registerCommand("pi-try", {
-		description: "Show pi-try chains, cooling states & session stats（/pi-try reset 清冷却）",
+	// ---- /pi-chains 命令 ----
+	pi.registerCommand("pi-chains", {
+		description: "Show pi-chains chains, cooling states & session stats（/pi-chains reset 清冷却）",
 		handler: async (args, ctx) => {
 			const raw = String(args ?? "").trim();
 			if (raw === "reset") {
 				health.reset();
 				presenter.update(ctx, { items: [] });
-				ctx.ui.notify("pi-try: 已清除所有模型冷却", "info");
+				ctx.ui.notify("pi-chains: 已清除所有模型冷却", "info");
 				return;
 			}
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
-			lines.push(`pi-try: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
-			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-try/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
+			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
 			for (const id of chainIds) {
-				lines.push(`  pi-try/${id}: ${config.chains[id].join(" → ")}`);
+				lines.push(`  pi-chains/${id}: ${config.chains[id].join(" → ")}`);
 			}
 			const cooling = health.activeEntries();
 			if (cooling.length > 0) {
@@ -338,5 +338,5 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	debug("pi-try loaded");
+	debug("pi-chains loaded");
 }

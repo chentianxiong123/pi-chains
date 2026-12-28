@@ -9,7 +9,7 @@
 - 重试层不知道虚拟模型、链、冷却、切模型
 - 虚拟模型层不实现重试循环，只决定“选谁/换不换/冷却谁”
 - 物理模型直选：只有重试，不自动切模型、不冷却、无链
-- 虚拟模型 `pi-try/<chain>`：官方负责虚拟模型选择与显示；我们负责链策略（粘性、冷却、重试耗尽切下一个）
+- 虚拟模型 `pi-chains/<chain>`：官方负责虚拟模型选择与显示；我们负责链策略（粘性、冷却、重试耗尽切下一个）
 
 ## 分层
 
@@ -18,7 +18,7 @@
 ├─ 物理模型直选 ──▶ [重试层] ──▶ 同一模型试 N 次 ──▶ 成/败
 │                    （无虚拟模型、无链、无冷却）
 │
-└─ 虚拟模型 pi-try/<chain> ──▶ [虚拟模型层：链 + 冷却 + 选路]
+└─ 虚拟模型 pi-chains/<chain> ──▶ [虚拟模型层：链 + 冷却 + 选路]
                                   │
                                   └─ 对链上每个候选调用 [重试层]
                                        （重试层不知道自己在链里）
@@ -42,7 +42,7 @@
 
 ## 2. 虚拟模型层
 
-- 配置 `chains.<id>` 就是虚拟模型 `pi-try/<id>` 背后的候选链（链 = 虚拟模型）
+- 配置 `chains.<id>` 就是虚拟模型 `pi-chains/<id>` 背后的候选链（链 = 虚拟模型）
 - `route(request, ctx)` 只管“本轮从链上哪个物理模型开始”：
   - `previous` 在链上且健康 → 粘住（保 prompt cache）
   - `reason === "retry"` 且 `failed.model` → 从下一个健康候选开始
@@ -56,7 +56,7 @@
 
 ## 3. 呈现层
 
-- 通用：底部一行 status + `/pi-try` 查看 + `/pi-try reset` 清冷却
+- 通用：底部一行 status + `/pi-chains` 查看 + `/pi-chains reset` 清冷却
 - 虚拟模型：额外显示该链的 widget 明细（每个候选状态/尝试次数/冷却剩余）
 - 物理模型直选：仅重试时显示状态，不显示链概念；不做冷却
 - 所有 UI 调用 try/catch，stale ctx 静默放弃
@@ -94,7 +94,7 @@
 2. `lib/executor.ts` 只做组合：
    - 虚拟模型：`chainId` 存在 → 链循环调用重试核心 + cooling/切换 + 链 widget
    - 物理模型直选：`chainId` 不存在 → 只调用重试核心一次，不 cooling、不切换
-3. 接入层不再用 `routeChainBySession`：链 id 直接来自官方选择态 `ctx.model`（`provider === "pi-try"` 且 `chains[id]` 存在）
+3. 接入层不再用 `routeChainBySession`：链 id 直接来自官方选择态 `ctx.model`（`provider === "pi-chains"` 且 `chains[id]` 存在）
 4. 请求流钩子对所有模型生效（重试是通用能力）：
    - 选中虚拟模型 → 走链组合
    - 选物理模型 → 只走同模型重试
@@ -108,6 +108,6 @@
 
 ## 7. 当前状态
 
-- 仓库 `/mnt/shared/pi-retry-kit`，本文件写入时 main HEAD `6f37f73`（docs 推送因网络暂未完成）
-- 用户配置 `~/.pi/pi-try.json` 已是新格式：`chains.auto = ["cpa/sensenova-6.9-flash", "cpa/glm-5.3-flash"]`
+- 仓库 `/mnt/shared/pi-chains`，本文件写入时 main HEAD `6f37f73`（docs 推送因网络暂未完成）
+- 用户配置 `~/.pi/pi-chains.json` 已是新格式：`chains.auto = ["cpa/sensenova-6.9-flash", "cpa/glm-5.3-flash"]`
 - 插件未加载（extensions 目录无软链）

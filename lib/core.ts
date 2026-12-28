@@ -47,7 +47,7 @@ export function isContentEvent(ev: AssistantMessageEvent): boolean {
 }
 
 export function debug(msg: string): void {
-	if (process.env.PI_TRY_DEBUG) console.warn(`[pi-try] ${msg}`);
+	if (process.env.PI_CHAINS_DEBUG) console.warn(`[pi-chains] ${msg}`);
 }
 
 export function keyOf(m: { provider: string; id: string }): string {
