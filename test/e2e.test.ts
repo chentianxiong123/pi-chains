@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createMockServer, type MockServer } from "./mock-server.js";
 
-const REPO = "/mnt/shared/.pi/agent/git/github.com/chentianxiong123/pi-retry-kit";
+const REPO = "/mnt/shared/pi-retry-kit";
 
 let mock: MockServer;
 let agentDir: string;
@@ -44,8 +44,8 @@ beforeAll(async () => {
 	);
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "mock-model" }));
 
-	// 临时 pi-resilience 配置（PI_RESILIENCE_CONFIG 覆盖）
-	configFile = join(tmpdir(), `pi-resilience-e2e-${process.pid}.json`);
+	// 临时 pi-try 配置（PI_TRY_CONFIG 覆盖）
+	configFile = join(tmpdir(), `pi-try-e2e-${process.pid}.json`);
 	writeFileSync(
 		configFile,
 		JSON.stringify({
@@ -58,7 +58,7 @@ beforeAll(async () => {
 		}),
 	);
 
-	// 扩展 symlink → 仓库（pi 发现 package.json pi.extensions 加载 pi-resilience）
+	// 扩展 symlink → 仓库（pi 发现 package.json pi.extensions 加载 pi-try）
 	symlinkSync(REPO, join(agentDir, "extensions", "pi-retry-kit"));
 });
 
@@ -77,7 +77,7 @@ describe("E2E：真 pi + 假供应商", () => {
 		}
 		env.PI_CODING_AGENT_DIR = agentDir;
 		env.PI_CODING_AGENT_SESSION_DIR = join(agentDir, "sessions");
-		env.PI_RESILIENCE_CONFIG = configFile;
+		env.PI_TRY_CONFIG = configFile;
 		// 关键：用 async spawn（不是 spawnSync）——spawnSync 会阻塞 bun 事件循环，
 		// 使本进程内的 mock-server 无法响应 pi 的请求，pi 等待响应而卡死。
 		const child = spawn(
@@ -85,7 +85,7 @@ describe("E2E：真 pi + 假供应商", () => {
 			[
 				"--print",
 				"--no-extensions",
-				"-e", `${REPO}/extensions/pi-resilience.ts`,
+				"-e", `${REPO}/extensions/pi-try.ts`,
 				"Reply with exactly: PONG",
 			],
 			{ env, stdio: ["ignore", "pipe", "pipe"] },

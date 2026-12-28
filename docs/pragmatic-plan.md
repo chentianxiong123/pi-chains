@@ -25,7 +25,7 @@
 
 | 原功能 | 处理 |
 |---|---|
-| 虚拟模型 `pi-resilience/auto` + `route()` | **砍**。固定主模型，直接包装当前 provider；备用只在熔断时切 |
+| 虚拟模型 `pi-try/auto` + `route()` | **砍**。固定主模型，直接包装当前 provider；备用只在熔断时切 |
 | `retry.mode: allowlist/denylist` + `matchStatus`/`matchText` | **砍**。保留 `all` + 分类器 |
 | `ttft.models` / `breaker.models` 按模型 glob 覆盖 | **砍**。模型少，用不上 |
 | `maxTotalWaitMs` | 砍（默认 0 不限） |

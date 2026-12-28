@@ -80,7 +80,7 @@ export function createFooter(config: ResilienceConfig, reliability: Reliability)
 				}
 			}
 			if (trips.length) parts.push(`熔断: ${trips.join("；")}`);
-			target.ui.setStatus("pi-resilience", parts.length ? parts.join(" | ") : undefined);
+			target.ui.setStatus("pi-try", parts.length ? parts.join(" | ") : undefined);
 		} catch {
 			// ctx stale / 已销毁：放弃本次刷新，并清掉 footerCtx 引用（定时器路径也清），
 			// 防止后续每 500ms 的定时器反复访问已 stale 的 ctx（虽被 catch，但浪费）。
@@ -116,9 +116,9 @@ export function createFooter(config: ResilienceConfig, reliability: Reliability)
 		if (!shouldAnnounce(ctx)) return; // TUI：footer 已经说过了，闭嘴；showStatus=false 也闭嘴
 		let line: string;
 		if (kind === "recovered" && attempts && attempts > 1) {
-			line = `[pi-resilience] ${label} 重试 ${attempts - 1} 次后恢复`;
+			line = `[pi-try] ${label} 重试 ${attempts - 1} 次后恢复`;
 		} else if (kind === "failover") {
-			line = `[pi-resilience] ${label}`; // 切模型：用户有权知道自己现在在跟谁说话
+			line = `[pi-try] ${label}`; // 切模型：用户有权知道自己现在在跟谁说话
 		} else {
 			return; // 一次成功：静默
 		}

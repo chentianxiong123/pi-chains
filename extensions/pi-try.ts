@@ -13,12 +13,12 @@ import { createExecutor } from "../lib/executor.js";
 import { keyOf, debug } from "../lib/core.js";
 
 // ============================================================================
-// extensions/pi-resilience.ts —— 接入层（入口）
+// extensions/pi-try.ts —— 接入层（入口）
 // 职责：组装各层，并把插件接到 pi 上：
 //   wrapProvider  —— 包装 provider.stream / streamSimple（请求入口，接入层）
 //   route()        —— 虚拟模型选物理模型（路由层）
 //   事件           —— session_start / model_select / session_before_*（生命周期）
-//   /pi-resilience —— 状态命令（呈现）
+//   /pi-try —— 状态命令（呈现）
 //
 // 分层：config(配置) / core(纯决策) / reliability(熔断决策) / executor(执行) /
 //       present(footer 呈现)。本文件只做组装和接入，不写业务逻辑。
@@ -129,12 +129,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_compact", () => { footer.disposeTurnTimer(); });
 
 	// ---- 状态/统计命令 ----
-	pi.registerCommand("pi-resilience", {
-		description: "Show pi-resilience config, circuit states & session stats",
+	pi.registerCommand("pi-try", {
+		description: "Show pi-try config, circuit states & session stats",
 		handler: async (_args, ctx) => {
 			const lines: string[] = [];
 			lines.push(
-				`pi-resilience: ${config.enabled ? "on" : "off"} | retry=${config.retry.enabled ? "on" : "off"}(${config.retry.mode},×${config.retry.maxAttempts}) | ` +
+				`pi-try: ${config.enabled ? "on" : "off"} | retry=${config.retry.enabled ? "on" : "off"}(${config.retry.mode},×${config.retry.maxAttempts}) | ` +
 					`ttft=${config.ttft.enabled ? "on" : "off"}(${config.ttft.firstTokenTimeoutMs}ms) | ` +
 					`breaker=${config.breaker.enabled ? "on" : "off"}(阈值${config.breaker.failureThreshold},恢复${config.breaker.resetTimeoutMs}ms)`,
 			);
@@ -153,5 +153,5 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	debug("pi-resilience loaded");
+	debug("pi-try loaded");
 }

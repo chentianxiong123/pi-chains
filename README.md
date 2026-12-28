@@ -2,7 +2,7 @@
 
 > **pi 工具包**，当前含两个扩展：
 >
-> - **pi-resilience** —— 一个插件，三重静默防护：**静默重试 + 首字看门狗 + 熔断/两模型降级兜底**。包装 provider 的 `stream`/`streamSimple`，在**请求层**内部重试/切换。全程**无感**（不发消息、不注入、不依赖 pi 内置 retry）、**无缝**（切备用模型时透传同一个对话上下文）。pi 和模型全程无感知。
+> - **pi-try** —— 一个插件，三重静默防护：**静默重试 + 首字看门狗 + 熔断/两模型降级兜底**。包装 provider 的 `stream`/`streamSimple`，在**请求层**内部重试/切换。全程**无感**（不发消息、不注入、不依赖 pi 内置 retry）、**无缝**（切备用模型时透传同一个对话上下文）。pi 和模型全程无感知。
 
 ## 为什么需要它
 
@@ -22,7 +22,7 @@ pi install git:github.com/chentianxiong123/pi-retry-kit
 
 > 或本地：`pi -e ./pi-retry-kit`。
 
-## 配置 `~/.pi/pi-resilience.json`
+## 配置 `~/.pi/pi-try.json`
 
 一个扁平 JSON，分节 `retry` / `ttft` / `breaker`，**每节可独立开关**（`enabled: false`），外加 `primary` / `fallback` 两个模型。
 
@@ -138,8 +138,8 @@ pi dispatch 到主模型（固定）
 |---|---|---|
 | 重试中 | ✅ footer「重试 #2/10（错误HTTP 503，等3s）」 | ❌ 静默 |
 | 熔断/冷却 | ✅ footer「熔断开(还58s)」 | ❌ 静默 |
-| **救回成功** | ✅ footer「(重试1)」 | ✅ **stderr** `[pi-resilience] fake/m 重试 2 次后恢复` |
-| **切模型** | ✅ footer | ✅ **stderr** `[pi-resilience] 主模型 a 不可用，切到 b` |
+| **救回成功** | ✅ footer「(重试1)」 | ✅ **stderr** `[pi-try] fake/m 重试 2 次后恢复` |
+| **切模型** | ✅ footer | ✅ **stderr** `[pi-try] 主模型 a 不可用，切到 b` |
 | **最终失败** | ✅ footer | ✅ **stderr** `fake/m: 503（试 10 次 [provider]）` |
 | 用户取消 | ✅ `已由用户取消` | ✅ 同 |
 
@@ -149,7 +149,7 @@ pi dispatch 到主模型（固定）
 
 ## 命令
 
-- `/pi-resilience` —— 显示配置、主/备用电路状态（closed/open/half-open + 恢复时间）、本会话统计。
+- `/pi-try` —— 显示配置、主/备用电路状态（closed/open/half-open + 恢复时间）、本会话统计。
 
 ## 开发（本仓库）
 

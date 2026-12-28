@@ -225,7 +225,7 @@ describe("announce：print 有提示，TUI/关闭/一次成功 全静默", () =>
 		const c = cap();
 		try { f.announce("recovered", "fake/m1", 3, ctx); } finally { c.restore(); }
 		const got = c.lines.join("");
-		expect(got).toContain("[pi-resilience] fake/m1 重试 2 次后恢复");
+		expect(got).toContain("[pi-try] fake/m1 重试 2 次后恢复");
 	});
 	test("一次成功（attempts<=1）→ 完全静默", () => {
 		const { f, ctx } = footer(true, false);

@@ -63,7 +63,7 @@ export function isContextOverflowText(text: string): boolean {
 }
 
 export function debug(msg: string): void {
-	if (process.env.PI_RESILIENCE_DEBUG) console.warn(`[pi-resilience] ${msg}`);
+	if (process.env.PI_TRY_DEBUG) console.warn(`[pi-try] ${msg}`);
 }
 
 export const keyOf = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;

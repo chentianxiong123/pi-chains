@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 
 // ============================================================================
 // lib/config.ts —— 配置层
-// 职责：定义配置结构 + 默认值 + 从 ~/.pi/pi-resilience.json 加载（deep merge）。
+// 职责：定义配置结构 + 默认值 + 从 ~/.pi/pi-try.json 加载（deep merge）。
 // 纯配置，无任何运行时状态。其他层只读 config。
 // ============================================================================
 
@@ -60,7 +60,7 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 	fallback: { provider: "cpa", model: "glm-5.3-flash", maxAttempts: 8 },
 };
 
-const CONFIG_PATH = process.env.PI_RESILIENCE_CONFIG ?? join(homedir(), ".pi", "pi-resilience.json");
+const CONFIG_PATH = process.env.PI_TRY_CONFIG ?? join(homedir(), ".pi", "pi-try.json");
 
 function deep<T>(base: T, patch: unknown): T {
 	if (patch === undefined || patch === null) return base;

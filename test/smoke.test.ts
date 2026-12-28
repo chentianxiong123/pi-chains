@@ -1,8 +1,8 @@
 /**
  * test/smoke.test.ts —— 注册表面 smoke test（借鉴 jmcombs/pi-extensions）
  *
- * 用最小 ExtensionAPI stub（真实类型）调 pi-resilience 的 default factory，
- * 验证它注册了预期资源：虚拟模型 pi-resilience/auto、/pi-resilience 命令、
+ * 用最小 ExtensionAPI stub（真实类型）调 pi-try 的 default factory，
+ * 验证它注册了预期资源：虚拟模型 pi-try/auto、/pi-try 命令、
  * session_start/model_select/session_before_* 事件。不 mock 外部 API，不真跑 pi。
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -10,7 +10,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/pi-resilience.js";
+import factory from "../extensions/pi-try.js";
 
 interface RegistrationLog {
 	events: string[];
@@ -62,25 +62,25 @@ function createApiStub(): { api: ExtensionAPI; log: RegistrationLog } {
 let cfgFile: string;
 
 beforeAll(() => {
-	// 隔离 config：不读用户 ~/.pi/pi-resilience.json（loadConfig 支持 PI_RESILIENCE_CONFIG）
-	cfgFile = join(tmpdir(), `pi-resilience-smoke-${process.pid}.json`);
+	// 隔离 config：不读用户 ~/.pi/pi-try.json（loadConfig 支持 PI_TRY_CONFIG）
+	cfgFile = join(tmpdir(), `pi-try-smoke-${process.pid}.json`);
 	writeFileSync(cfgFile, JSON.stringify({ enabled: true }));
-	process.env.PI_RESILIENCE_CONFIG = cfgFile;
+	process.env.PI_TRY_CONFIG = cfgFile;
 });
 
 afterAll(() => {
-	delete process.env.PI_RESILIENCE_CONFIG;
+	delete process.env.PI_TRY_CONFIG;
 	rmSync(cfgFile, { force: true });
 });
 
-describe("pi-resilience 注册表面", () => {
-	test("/pi-resilience 命令 + 生命周期事件（无虚拟模型）", () => {
+describe("pi-try 注册表面", () => {
+	test("/pi-try 命令 + 生命周期事件（无虚拟模型）", () => {
 		const { api, log } = createApiStub();
 		factory(api);
 		// 不应再注册虚拟模型
 		expect(log.virtualModels.length).toBe(0);
 		// 命令
-		expect(log.commands).toContain("pi-resilience");
+		expect(log.commands).toContain("pi-try");
 		// 生命周期事件（stale-ctx 关键点）
 		for (const ev of ["session_start", "model_select", "session_before_switch", "session_shutdown", "session_before_fork", "session_before_compact"]) {
 			expect(log.events, `应监听 ${ev}`).toContain(ev);
