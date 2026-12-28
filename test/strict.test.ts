@@ -2,6 +2,7 @@
  * test/strict.test.ts —— 边界 / 回归测试（全部假流）
  */
 import { describe, expect, test } from "bun:test";
+import { createRetryCore } from "../lib/retry.js";
 import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
 import { createHealth } from "../lib/health.js";
 import { DEFAULT_CONFIG, type ResilienceConfig } from "../lib/config.js";
@@ -20,12 +21,10 @@ function cfg(overrides: Partial<ResilienceConfig> = {}): ResilienceConfig {
 const noopPresenter: Presenter = {
 	attach() {}, setSelection() {}, update() {}, setWorking() {}, announce() {}, dispose() {},
 };
-function setup(config = cfg()) {
-	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
-	const health = createHealth(config.cooling.cooldownMs);
-	const presenter = noopPresenter;
-	const executor = createExecutor({ config, health, presenter, stats });
-	return { config, stats, health, executor };
+function retryCore(config = cfg()) {
+	const stats = { attempts: 0, retried: 0 };
+	const core = createRetryCore({ retry: config.retry, ttft: config.ttft, stats });
+	return { config, stats, core };
 }
 function makeOut() {
 	const evs: any[] = [];
@@ -34,9 +33,12 @@ function makeOut() {
 const M1: ModelRef = { provider: "cpa", id: "m1" };
 const M2: ModelRef = { provider: "cpa", id: "m2" };
 
-describe("边界：maxAttempts=1（不重试，直接冷却切下一个）", () => {
-	test("主模型 500 一次即 exhausted → 切备成功", async () => {
-		const { executor, stats, health } = setup(cfg({ retry: { maxAttempts: 1, backoff: { baseDelayMs: 0, maxDelayMs: 0, multiplier: 1, jitter: 0 } } }));
+describe("边界：maxAttempts=1（不重试，虚拟链直接冷却切下一个）", () => {
+	test("主模型 500 一次即 exhausted → 冷却 → 切备成功", async () => {
+		const config = cfg({ retry: { maxAttempts: 1, backoff: { baseDelayMs: 0, maxDelayMs: 0, multiplier: 1, jitter: 0 } } });
+		const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
+		const health = createHealth(config.cooling.cooldownMs);
+		const executor = createExecutor({ config, health, presenter: noopPresenter, stats });
 		let pCalls = 0, fCalls = 0;
 		const stream = executor.resilienceStream({
 			produce: () => { pCalls++; return scriptStream([errorEvent("HTTP 500")]) as any; },
@@ -48,6 +50,7 @@ describe("边界：maxAttempts=1（不重试，直接冷却切下一个）", () 
 		});
 		const evs: any[] = [];
 		for await (const e of stream) evs.push(e);
+		expect(evs.some((e) => e.type === "text_delta" && e.delta === "FB")).toBe(true);
 		expect(pCalls).toBe(1);
 		expect(fCalls).toBe(1);
 		expect(stats.retried).toBe(0);
@@ -58,9 +61,9 @@ describe("边界：maxAttempts=1（不重试，直接冷却切下一个）", () 
 
 describe("边界：状态码逐次复位（不串 attempt）", () => {
 	test("第 1 次 500 → 重试；第 2 次无状态码 unknown → 不重试（不应沿用旧 500）", async () => {
-		const { executor, stats } = setup();
+		const { core, stats } = retryCore();
 		let call = 0;
-		const res = await executor.tryCandidate(
+		const res = await core.tryModel(
 			(opts) => {
 				call++;
 				if (call === 1) {
@@ -69,7 +72,7 @@ describe("边界：状态码逐次复位（不串 attempt）", () => {
 				}
 				return scriptStream([errorEvent("opaque failure")]) as any;
 			},
-			M1, undefined, makeOut(), {}, 3,
+			undefined, makeOut(),
 		);
 		expect(res.status).toBe("nonRetryable");
 		expect((res as any).kind).toBe("unknown");
@@ -77,36 +80,33 @@ describe("边界：状态码逐次复位（不串 attempt）", () => {
 	});
 });
 
-describe("边界：nonRetryable 不切下一个模型", () => {
-	test("主模型 400 → 直接失败，备用 0 次调用", async () => {
-		const { executor, stats, health } = setup();
-		let fallbackCalls = 0;
-		const res = await executor.tryCandidate(
+describe("边界：nonRetryable 立即失败", () => {
+	test("主模型 400 → nonRetryable，只试 1 次", async () => {
+		const { core, stats } = retryCore();
+		const res = await core.tryModel(
 			(opts) => {
 				opts?.onResponse?.({ status: 400, headers: {} } as any, {} as any);
 				return scriptStream([errorEvent("bad request")]) as any;
 			},
-			M1, undefined, makeOut(), {}, 3,
+			undefined, makeOut(),
 		);
 		expect(res.status).toBe("nonRetryable");
 		expect((res as any).kind).toBe("client");
-		expect(fallbackCalls).toBe(0);
 		expect(stats.retried).toBe(0);
 		expect(stats.attempts).toBe(1);
-		expect(health.isHealthy("cpa/m1")).toBe(true);
 	});
 });
 
 describe("边界：退避等待中用户 abort", () => {
-	test("abort 打断 sleep，立即返回 aborted，不切备", async () => {
+	test("abort 打断 sleep，立即返回 aborted", async () => {
 		const config = cfg({ retry: { maxAttempts: 3, backoff: { baseDelayMs: 5000, maxDelayMs: 5000, multiplier: 1, jitter: 0 } } });
-		const { executor, stats } = setup(config);
+		const { core, stats } = retryCore(config);
 		const ctrl = new AbortController();
 		setTimeout(() => ctrl.abort(), 20);
 		const t0 = Date.now();
-		const res = await executor.tryCandidate(
+		const res = await core.tryModel(
 			() => scriptStream([errorEvent("HTTP 500")]) as any,
-			M1, { signal: ctrl.signal }, makeOut(), {}, 3,
+			{ signal: ctrl.signal }, makeOut(),
 		);
 		expect(res.status).toBe("aborted");
 		expect(Date.now() - t0).toBeLessThan(1000);
@@ -114,12 +114,13 @@ describe("边界：退避等待中用户 abort", () => {
 	});
 });
 
-describe("边界：maxAttempts 极端值防御", () => {
-	test("maxAttempts=0/负数按 1 次处理（调用方传什么都不会死循环）", async () => {
-		const { executor } = setup();
-		const res = await executor.tryCandidate(
+describe("边界：maxAttempts=0/负数按 1 次处理（不死循环）", () => {
+	test("maxAttempts=0 → 首次失败即 exhausted", async () => {
+		const config = cfg({ retry: { maxAttempts: 0, backoff: { baseDelayMs: 0, maxDelayMs: 0, multiplier: 1, jitter: 0 } } });
+		const { core } = retryCore(config);
+		const res = await core.tryModel(
 			() => scriptStream([errorEvent("HTTP 500")]) as any,
-			M1, undefined, makeOut(), {}, 0,
+			undefined, makeOut(),
 		);
 		expect(res.status).toBe("exhausted");
 		expect((res as any).attempts).toBe(1);

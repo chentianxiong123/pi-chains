@@ -56,9 +56,20 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 		return Boolean(ctx.ui);
 	}
 
+	function showsRetryDetail(): boolean {
+		return items.some((it) =>
+			it.state === "retrying" || it.state === "failed" || it.state === "cooling" ||
+			(it.state === "ok" && (it.attempts ?? 0) > 1) || Boolean(it.note),
+		);
+	}
+
 	function statusLine(): string | undefined {
 		if (items.length > 0) {
 			const active = items.find((it) => it.state === "active" || it.state === "retrying") ?? items[0];
+			// 物理模型直选（无链）：正常请求保持普通选择态，只在发生重试/异常时才显示重试状态
+			if (!chainId && !showsRetryDetail()) {
+				return selection ? `pi-try: ${selection.provider}/${selection.id}` : undefined;
+			}
 			let line = `${chainId ? `pi-try/${chainId}` : "pi-try"} → ${active.label}`;
 			if (active.attempts && active.max) line += ` (${active.attempts}/${active.max})`;
 			if (active.note) line += `（${active.note}）`;
@@ -72,7 +83,8 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 
 	function widgetLines(): string[] | undefined {
 		if (items.length === 0) return undefined;
-		const lines = [chainId ? `pi-try/${chainId} 回退链` : "pi-try 单模型（未选虚拟链）"];
+		if (!chainId && !showsRetryDetail()) return undefined;
+		const lines = [chainId ? `pi-try/${chainId} 回退链` : "pi-try 单模型重试"];
 		for (const it of items) {
 			let detail = "";
 			if (it.state === "active" || it.state === "retrying") {

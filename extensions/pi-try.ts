@@ -16,18 +16,20 @@ import { debug, keyOf, parseModelRef } from "../lib/core.js";
 
 // ============================================================================
 // extensions/pi-try.ts —— 接入层
-//   - 虚拟模型 pi-try/<chain>：route() 选本次物理模型（健康 + 粘性）
-//   - 请求层自管重试（单模型内 → 耗尽冷却 → 链上下一个）
-//   - 底部一行 status + 回退链 widget + /pi-try 命令
-// 双运行时适配：
-//   - JS 版 pi（1.10）：provider 对象有 stream/streamSimple → 直接改 provider 对象
-//   - pi-rust（0.13）：getProvider 只给 id/name/auth，需用 registerProvider(api, streamSimple)
-//     覆盖该 API 的流实现，内部再调用内置 API（import 的 streamSimpleXxx）防止递归
+// 方向：重试与虚拟模型解耦。
+//   - 重试：通用单模型能力（lib/retry.ts），物理模型直选也有，不切模型、不冷却
+//   - 虚拟模型：用户配置的回退链（config.chains.<id> === 虚拟模型 pi-try/<id>）
+//       仅当官方选择态 ctx.model 是 pi-try/<id> 时，才走链循环 + 冷却 + 切候选
+//   - route()：只管本轮从链上哪个物理模型开始（不实现重试）
+//   - 不劫持用户模型选择；链外不自动切模型
+// 双运行时接入：
+//   - pi-rust 0.13：getProvider 只有 id/name/auth → 用 registerProvider(api, streamSimple)
+//     覆盖各 API 流，内部调用 @earendil-works/pi-ai 内置 streamSimpleXxx 直通
+//   - JS pi 1.10：直接包装 provider 对象的 stream/streamSimple
 // ============================================================================
 
 const VIRTUAL_PROVIDER = "pi-try";
 
-/** pi-rust 内嵌 pi-ai 导出的内置流函数（按 api 名映射） */
 const BUILTIN_STREAM_EXPORT: Record<string, string> = {
 	"openai-completions": "streamSimpleOpenAICompletions",
 	"openai-responses": "streamSimpleOpenAIResponses",
@@ -51,14 +53,6 @@ export default function (pi: ExtensionAPI) {
 	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
 	const executor = createExecutor({ config, health, presenter, stats });
 
-	const managedProviders = new Set<string>();
-	for (const specs of Object.values(config.chains)) {
-		for (const spec of specs ?? []) {
-			const ref = parseModelRef(spec);
-			if (ref) managedProviders.add(ref.provider);
-		}
-	}
-
 	/** JS pi 路径：provider 原始 stream（包装前捕获） */
 	const origStreams = new Map<string, {
 		stream?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream;
@@ -67,20 +61,8 @@ export default function (pi: ExtensionAPI) {
 	const wrappedNativeProviders = new Set<string>();
 	/** pi-rust 路径：已覆盖流实现的 api */
 	const wrappedApis = new Set<string>();
-	/** session -> 当前 route 选中的虚拟链 id */
-	const routeChainBySession = new Map<string, string>();
 
 	let activeCtx: any;
-
-	function sessionKey(ctx: any): string {
-		try {
-			return ctx?.sessionManager?.getSessionId?.()
-				?? ctx?.sessionManager?.getSessionFile?.()
-				?? "default";
-		} catch {
-			return "default";
-		}
-	}
 
 	function resolveModels(ctx: any, specs: string[]): Model<Api>[] {
 		const out: Model<Api>[] = [];
@@ -101,7 +83,17 @@ export default function (pi: ExtensionAPI) {
 		return resolveModels(ctx, specs).map((m) => ({ provider: m.provider, id: m.id }));
 	}
 
-	// ---- 注册虚拟模型 ----
+	/** 链 id 直接来自官方选择态：ctx.model 是虚拟模型 pi-try/<id> 才有链；物理模型直选返回 undefined */
+	function currentChainId(ctx: any): string | undefined {
+		const m = ctx?.model;
+		if (!m || m.provider !== VIRTUAL_PROVIDER) return undefined;
+		const id = typeof m.id === "string" ? m.id : undefined;
+		if (!id) return undefined;
+		const specs = config.chains[id];
+		return Array.isArray(specs) && specs.length > 0 ? id : undefined;
+	}
+
+	// ---- 注册虚拟模型（官方机制；链 = 虚拟模型） ----
 	for (const [chainId, specs] of Object.entries(config.chains)) {
 		if (!Array.isArray(specs) || specs.length === 0) continue;
 		pi.registerVirtualModel({
@@ -115,7 +107,6 @@ export default function (pi: ExtensionAPI) {
 				if (models.length === 0) {
 					throw new Error(`pi-try/${chainId}: 链上没有可用模型（检查配置里的 provider/model）`);
 				}
-				routeChainBySession.set(sessionKey(ctx), chainId);
 				const chosen = pickRouteModel(request, models, health);
 				debug(`route pi-try/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
 				return { model: chosen, thinkingLevel: request.thinkingLevel };
@@ -123,7 +114,7 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 
-	// ---- 内置流调用（pi-rust 用，绕过我们注册的 API 覆盖，防递归） ----
+	// ---- 内置流调用（pi-rust 用，绕过自身覆盖防递归） ----
 	function hasBuiltinStream(api: string): boolean {
 		const ns = piAiRuntime as any;
 		const name = BUILTIN_STREAM_EXPORT[api];
@@ -163,12 +154,14 @@ export default function (pi: ExtensionAPI) {
 		options: StreamOptions | undefined,
 		produce: (opts?: StreamOptions) => AssistantMessageEventStream,
 		fallbackProduce: (mi: ModelRef, opts?: StreamOptions) => AssistantMessageEventStream,
-	) {
+	): AssistantMessageEventStream {
 		const modelInfo: ModelRef = { provider: model.provider, id: model.id };
-		const chainId = routeChainBySession.get(sessionKey(ctx));
-		const specs = chainId ? config.chains[chainId] : undefined;
-		const candidates = specs ? resolveRefs(ctx, specs) : [modelInfo];
-		if (!candidates.some((c) => keyOf(c) === keyOf(modelInfo))) candidates.unshift(modelInfo);
+		const chainId = currentChainId(ctx);
+		let candidates: ModelRef[] = [modelInfo];
+		if (chainId) {
+			const resolved = resolveRefs(ctx, config.chains[chainId]);
+			candidates = resolved.some((c) => keyOf(c) === keyOf(modelInfo)) ? resolved : [modelInfo, ...resolved];
+		}
 		return executor.resilienceStream({
 			produce,
 			model: modelInfo,
@@ -181,7 +174,7 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 
-	// ---- pi-rust：按 API 覆盖 streamSimple（只拦 managedProviders 的模型，其余直通内置） ----
+	// ---- pi-rust：按 API 覆盖 streamSimple（重试对所有模型生效；是否走链由 ctx.model 决定） ----
 	function wrapApi(api: string) {
 		if (!api || wrappedApis.has(api)) return;
 		if (!hasBuiltinStream(api)) { debug(`wrapApi ${api}: no builtin stream export, skip`); return; }
@@ -191,9 +184,7 @@ export default function (pi: ExtensionAPI) {
 			api,
 			streamSimple: (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
 				const ctx = activeCtx;
-				if (!ctx || !managedProviders.has(model.provider)) {
-					return callBuiltin(model, context, options);
-				}
+				if (!ctx) return callBuiltin(model, context, options);
 				return makeStreamForCall(
 					ctx,
 					model,
@@ -236,7 +227,7 @@ export default function (pi: ExtensionAPI) {
 		function wrapStream(orig: any) {
 			return (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
 				const ctx = activeCtx;
-				if (!ctx || !managedProviders.has(model.provider)) return orig.call(base, model, context, options);
+				if (!ctx) return orig.call(base, model, context, options);
 				return makeStreamForCall(
 					ctx,
 					model,
@@ -259,36 +250,41 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function wrapAll(ctx: any, extraProvider?: string, extraModel?: Model<Api>) {
-		const providers = new Set<string>();
+		const modelsByProvider = new Map<string, Model<Api>[]>();
+		const addModel = (m: Model<Api> | undefined) => {
+			if (!m || !m.provider) return;
+			const list = modelsByProvider.get(m.provider) ?? [];
+			if (!list.some((x) => x.id === m.id && x.api === m.api)) list.push(m);
+			modelsByProvider.set(m.provider, list);
+		};
+		if (extraModel) addModel(extraModel);
+		if (ctx?.model && ctx.model.provider !== VIRTUAL_PROVIDER) addModel(ctx.model);
+		try {
+			for (const m of ctx?.modelRegistry?.getAll?.() ?? []) addModel(m);
+		} catch { /* ignore */ }
+		for (const specs of Object.values(config.chains)) {
+			for (const m of resolveModels(ctx, specs ?? [])) addModel(m);
+		}
+
+		const providers = new Set<string>(modelsByProvider.keys());
 		if (extraProvider) providers.add(extraProvider);
 		if (ctx?.model?.provider) providers.add(ctx.model.provider);
-		for (const p of managedProviders) providers.add(p);
 
+		const rustApis = new Set<string>();
 		for (const providerId of providers) {
 			if (!providerId || providerId === VIRTUAL_PROVIDER) continue;
 			let base: any;
 			try { base = ctx?.modelRegistry?.getProvider?.(providerId); } catch { /* stale */ }
 			if (base && (typeof base.stream === "function" || typeof base.streamSimple === "function")) {
-				// JS 版 pi：provider 对象可直接改
 				wrapNativeProvider(providerId, ctx);
 				continue;
 			}
-			if (!managedProviders.has(providerId)) continue;
-			// pi-rust：按 provider 的模型 api 覆盖接口
-			const apis = new Set<string>();
-			for (const specs of Object.values(config.chains)) {
-				for (const m of resolveModels(ctx, specs ?? [])) {
-					if (m.provider === providerId && m.api) apis.add(m.api);
-				}
+			for (const m of modelsByProvider.get(providerId) ?? []) {
+				if (m.api) rustApis.add(m.api);
 			}
-			try {
-				for (const m of ctx?.modelRegistry?.getAll?.() ?? []) {
-					if (m.provider === providerId && m.api) apis.add(m.api);
-				}
-			} catch { /* ignore */ }
-			if (extraModel && extraModel.provider === providerId && extraModel.api) apis.add(extraModel.api);
-			for (const api of apis) wrapApi(api);
+			if (extraModel && extraModel.provider === providerId && extraModel.api) rustApis.add(extraModel.api);
 		}
+		for (const api of rustApis) wrapApi(api);
 	}
 
 	// ---- 生命周期 ----
@@ -301,9 +297,6 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("model_select", async (event, ctx) => {
 		activeCtx = ctx;
-		if (event.model?.provider !== VIRTUAL_PROVIDER) {
-			routeChainBySession.delete(sessionKey(ctx));
-		}
 		wrapAll(ctx, event.model?.provider, event.model);
 		presenter.attach(ctx);
 		presenter.setSelection(event.model);
@@ -328,7 +321,7 @@ export default function (pi: ExtensionAPI) {
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
 			lines.push(`pi-try: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
-			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-try/${id}`).join("、")}` : "虚拟链: 未配置（仅对当前模型做单模型重试）");
+			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-try/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
 			for (const id of chainIds) {
 				lines.push(`  pi-try/${id}: ${config.chains[id].join(" → ")}`);
 			}

@@ -26,6 +26,7 @@ function makeEnv(agentDir: string, configFile: string): Record<string, string | 
 async function runCase(options: {
 	byModel: Record<string, number[]>;
 	maxAttempts: number;
+	model?: string;
 }): Promise<{ status: number | null; out: string; err: string; mock: MockServer; cleanup: () => void }> {
 	const mock = createMockServer({ byModel: options.byModel });
 	const baseUrl = await mock.listen();
@@ -72,7 +73,7 @@ async function runCase(options: {
 	const env = makeEnv(agentDir, configFile);
 	const child = spawn(
 		"pi",
-		["--print", "--no-extensions", "-e", `${REPO}/extensions/pi-try.ts`, "--model", "pi-try/auto", "Reply with exactly: PONG"],
+		["--print", "--no-extensions", "-e", `${REPO}/extensions/pi-try.ts`, "--model", options.model ?? "pi-try/auto", "Reply with exactly: PONG"],
 		{ env, stdio: ["ignore", "pipe", "pipe"] },
 	);
 	let out = "";
@@ -112,6 +113,18 @@ describe("E2E：真 pi + 本地假供应商 + 虚拟模型链", () => {
 			expect(r.out).toContain("PONG");
 			expect(r.mock.getCalls("primary")).toBe(2);
 			expect(r.mock.getCalls("fallback")).toBeGreaterThanOrEqual(1);
+		} finally {
+			r.cleanup();
+		}
+	}, 100_000);
+
+	test("物理模型直选（无虚拟模型）：只重试同一模型，不切备用", async () => {
+		const r = await runCase({ byModel: { primary: [500, 200], fallback: [200] }, maxAttempts: 3, model: "fake/primary" });
+		try {
+			expect(r.status, `pi 退出码非 0，stderr=${r.err.slice(-500)}`).toBe(0);
+			expect(r.out).toContain("PONG");
+			expect(r.mock.getCalls("primary")).toBe(2);
+			expect(r.mock.getCalls("fallback")).toBe(0);
 		} finally {
 			r.cleanup();
 		}
