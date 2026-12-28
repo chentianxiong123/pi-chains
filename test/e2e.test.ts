@@ -2,7 +2,7 @@
  * test/e2e.test.ts —— 端到端（真 pi + 假供应商，不真用 LLM）
  *
  * 起本地 mock-server（假供应商），用临时 PI_CODING_AGENT_DIR（不动 ~/.pi/agent），
- * 跑 `pi --print --model pi-resilience/auto`，断言：
+ * 跑 `pi --print`（固定主模型），断言：
  *   - 主模型返回 500×2 → 静默重试 → 第 3 次成功（PONG）；
  *   - mock-server 收到的请求数 = 重试次数 + 1（证明重试真的发生）。
  */
@@ -54,7 +54,7 @@ beforeAll(async () => {
 			retry: { enabled: true, mode: "all", maxAttempts: 3, backoff: { baseDelayMs: 50, maxDelayMs: 50, multiplier: 1, jitter: 0 } },
 			ttft: { enabled: false },
 			breaker: { enabled: true, failureThreshold: 1, resetTimeoutMs: 5000, cooldownMs: 5000 },
-			fallback: { models: [], maxAttempts: 3 },
+			fallback: { provider: "fake", model: "mock-model", maxAttempts: 3 },
 		}),
 	);
 
@@ -87,7 +87,6 @@ describe("E2E：真 pi + 假供应商", () => {
 				"--no-extensions",
 				"-e", `${REPO}/extensions/pi-resilience.ts`,
 				"-e", `${REPO}/extensions/pi-notify.ts`,
-				"--model", "pi-resilience/auto",
 				"Reply with exactly: PONG",
 			],
 			{ env, stdio: ["ignore", "pipe", "pipe"] },

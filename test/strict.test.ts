@@ -3,7 +3,7 @@
  * 用极端参数测边界：0/负数/超大退避、空/特殊分类、abort、并发、熔断临界。
  */
 import { describe, expect, test } from "bun:test";
-import { shouldRetry, computeDelay, ttftTimeoutFor, compileText, sleep } from "../lib/core.js";
+import { computeDelay, sleep } from "../lib/core.js";
 import { createReliability } from "../lib/reliability.js";
 import { createExecutor } from "../lib/executor.js";
 import { createFooter } from "../lib/present.js";
@@ -67,34 +67,6 @@ describe("边界：computeDelay 极端", () => {
 	});
 	test("retryAfter 超大 → cap 到 maxDelayMs", () => {
 		expect(computeDelay({ ...base, respectRetryAfter: true }, 1, 99999999)).toBe(base.backoff.maxDelayMs);
-	});
-});
-
-describe("边界：shouldRetry / 分类", () => {
-	const retry = DEFAULT_CONFIG.retry;
-	test("matchText 空数组 → 不崩溃，按 mode 判定", () => {
-		expect(shouldRetry({ ...retry, mode: "all" }, undefined, "", [])).toBe(true);
-		expect(shouldRetry({ ...retry, mode: "allowlist" }, undefined, "", [])).toBe(false);
-	});
-	test("无效 regex pattern → compileText 不崩溃（返回不匹配）", () => {
-		const c = compileText(["("]);
-		expect(c.length).toBe(1);
-	});
-	test("mode 未知值 → 默认按 allowlist 判定（不抛）", () => {
-		// @ts-expect-error 故意传非法 mode
-		const r = shouldRetry({ ...retry, mode: "weird" }, 500, "", []);
-		expect(typeof r).toBe("boolean");
-	});
-});
-
-describe("边界：ttft 模型 pattern 特殊字符", () => {
-	test("空 models 表 → 用默认超时", () => {
-		expect(ttftTimeoutFor({ ...DEFAULT_CONFIG.ttft, models: {} }, { provider: "x", id: "y" })).toBe(DEFAULT_CONFIG.ttft.firstTokenTimeoutMs);
-	});
-	test("无效 pattern（特殊字符）→ 不崩溃（返回数字超时）", () => {
-		const t = { ...DEFAULT_CONFIG.ttft, models: { "cpa/*[": { firstTokenTimeoutMs: 123 } } } as typeof DEFAULT_CONFIG.ttft;
-		const v = ttftTimeoutFor(t, { provider: "cpa", id: "m" });
-		expect(typeof v).toBe("number");
 	});
 });
 

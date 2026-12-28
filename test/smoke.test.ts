@@ -74,11 +74,11 @@ afterAll(() => {
 });
 
 describe("pi-resilience 注册表面", () => {
-	test("注册虚拟模型 pi-resilience/auto + /pi-resilience 命令 + 生命周期事件", () => {
+	test("/pi-resilience 命令 + 生命周期事件（无虚拟模型）", () => {
 		const { api, log } = createApiStub();
 		factory(api);
-		// 虚拟模型
-		expect(log.virtualModels.some((v) => v.provider === "pi-resilience" && v.id === "auto")).toBe(true);
+		// 不应再注册虚拟模型
+		expect(log.virtualModels.length).toBe(0);
 		// 命令
 		expect(log.commands).toContain("pi-resilience");
 		// 生命周期事件（stale-ctx 关键点）

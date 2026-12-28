@@ -146,7 +146,7 @@ describe("resilienceStream：候选级联 + 熔断", () => {
 		const cfg = {
 			...fastConfig(),
 			primary: { provider: "cpa", model: "primary-m" },
-			fallback: { ...DEFAULT_CONFIG.fallback, models: [{ provider: "cpa", model: "fb-m" }], maxAttempts: 3 },
+			fallback: { provider: "cpa", model: "fb-m", maxAttempts: 3 },
 		};
 		const stats2 = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
 		const reliability2 = createReliability(cfg);

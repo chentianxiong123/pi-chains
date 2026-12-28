@@ -8,18 +8,12 @@ import { homedir } from "node:os";
 // 纯配置，无任何运行时状态。其他层只读 config。
 // ============================================================================
 
-export type RetryMode = "all" | "allowlist" | "denylist";
-
 export interface ResilienceConfig {
 	enabled: boolean;
 	showStatus: boolean;
 	retry: {
 		enabled: boolean;
-		mode: RetryMode;
-		matchStatus: number[];
-		matchText: string[];
 		maxAttempts: number;
-		maxTotalWaitMs: number;
 		backoff: { baseDelayMs: number; maxDelayMs: number; multiplier: number; jitter: number };
 		respectRetryAfter: boolean;
 		retryOnOverflow: boolean;
@@ -28,21 +22,17 @@ export interface ResilienceConfig {
 		enabled: boolean;
 		firstTokenTimeoutMs: number;
 		retryOnEmpty: boolean;
-		models: Record<string, { firstTokenTimeoutMs?: number }>;
 	};
 	breaker: {
 		enabled: boolean;
 		failureThreshold: number;
 		resetTimeoutMs: number;
 		cooldownMs: number;
-		models: Record<string, Partial<{ failureThreshold: number; resetTimeoutMs: number; cooldownMs: number }>>;
 	};
-	fallback: {
-		models: { provider: string; model: string }[];
-		maxAttempts: number;
-	};
-	/** 主模型（虚拟模型 route 的首选；可空则退化为只用 fallback） */
-	primary?: { provider: string; model: string };
+	/** 主模型 */
+	primary: { provider: string; model: string };
+	/** 单一备用模型（两模型降级兜底） */
+	fallback: { provider: string; model: string; maxAttempts: number };
 }
 
 export const DEFAULT_CONFIG: ResilienceConfig = {
@@ -50,25 +40,7 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 	showStatus: true,
 	retry: {
 		enabled: true,
-		mode: "all",
-		matchStatus: [408, 429, 500, 502, 503, 504, 524],
-		matchText: [
-			"insufficient_quota",
-			"quota.*(?:exceeded|limit|reached)",
-			"out of budget",
-			"rate.?limit",
-			"too many requests",
-			"overloaded",
-			"server.?error",
-			"service.?unavailable",
-			"internal.?error",
-			"connection.*(?:refused|lost|reset)",
-			"fetch failed",
-			"timeout",
-			"socket hang up",
-		],
-		maxAttempts: 20,
-		maxTotalWaitMs: 0,
+		maxAttempts: 10,
 		backoff: { baseDelayMs: 3000, maxDelayMs: 60000, multiplier: 2, jitter: 0.1 },
 		respectRetryAfter: true,
 		retryOnOverflow: true,
@@ -77,19 +49,15 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 		enabled: true,
 		firstTokenTimeoutMs: 20_000,
 		retryOnEmpty: true,
-		models: {},
 	},
 	breaker: {
 		enabled: true,
-		failureThreshold: 1,
+		failureThreshold: 3,
 		resetTimeoutMs: 120_000,
 		cooldownMs: 60_000,
-		models: {},
 	},
-	fallback: {
-		models: [],
-		maxAttempts: 8,
-	},
+	primary: { provider: "cpa", model: "sensenova-6.8-flash-lite" },
+	fallback: { provider: "cpa", model: "glm-5.3-flash", maxAttempts: 8 },
 };
 
 const CONFIG_PATH = process.env.PI_RESILIENCE_CONFIG ?? join(homedir(), ".pi", "pi-resilience.json");

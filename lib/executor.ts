@@ -17,8 +17,6 @@ import {
 	isContextOverflowText,
 	debug,
 	keyOf,
-	compileText,
-	shouldRetry,
 	computeDelay,
 	ttftTimeoutFor,
 	type ModelInfo,
@@ -47,7 +45,7 @@ export type Candidate = {
 	label: string;
 	model: ModelInfo;
 	isPrimary: boolean;
-	produce: () => AssistantMessageEventStream;
+	produce: (opts?: StreamOptions) => AssistantMessageEventStream;
 };
 
 export interface SessionStats {
@@ -67,13 +65,10 @@ export function createExecutor(deps: {
 	origStreams: Map<string, { stream?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream }>;
 }) {
 	const { config, reliability, footer, stats, origStreams } = deps;
-	const compiledText = compileText(config.retry.matchText);
 
-	// 候选列表 = [primary, ...fallbacks]（route 与 wrapper 共享同一顺序）
+	// 候选列表 = [primary, fallback]（两模型降级兜底）
 	function buildCandidates(ctx: any): { model: Model<Api>; key: string; label: string }[] {
-		const specs: { provider: string; model: string }[] = [];
-		if (config.primary) specs.push(config.primary);
-		for (const fb of config.fallback.models) specs.push(fb);
+		const specs = [config.primary, config.fallback];
 		const list: { model: Model<Api>; key: string; label: string }[] = [];
 		for (const s of specs) {
 			const m = ctx.modelRegistry?.find(s.provider, s.model) as Model<Api> | undefined;
@@ -84,7 +79,7 @@ export function createExecutor(deps: {
 	}
 
 	async function tryCandidate(
-		produce: () => AssistantMessageEventStream,
+		produce: (opts?: StreamOptions) => AssistantMessageEventStream,
 		model: ModelInfo,
 		options: StreamOptions | undefined,
 		out: AssistantMessageEventStream,
@@ -149,7 +144,10 @@ export function createExecutor(deps: {
 				: undefined;
 
 			try {
-				const src = produce();
+				// 透传 attemptOptions：TTFT 看门狗的 abort signal 和注入的 onResponse
+				// 必须真正到达 provider 请求，否则看门狗 abort 不了卡死的 HTTP 请求、
+				// lastStatus 永远 undefined（分类器拿不到权威状态码）。
+				const src = produce(attemptOptions);
 				for await (const ev of src) {
 					if (ev.type === "done") {
 						if (!flushed) { for (const p of prelude) out.push(p); flushed = true; }
@@ -210,9 +208,6 @@ export function createExecutor(deps: {
 				if (config.retry.retryOnOverflow === false && isContextOverflowText(errorText)) {
 					return { status: "nonRetryable", error: errorText, httpStatus: lastStatus };
 				}
-				if (!shouldRetry(config.retry, lastStatus, errorText, compiledText)) {
-					return { status: "nonRetryable", error: errorText, httpStatus: lastStatus };
-				}
 				// 分类器为这类错误声明了更严的上限（precondition/safety 默认 3）→ 收紧
 				if (cls.maxAttempts !== undefined) attemptMax = Math.min(attemptMax, cls.maxAttempts);
 			}
@@ -221,10 +216,6 @@ export function createExecutor(deps: {
 			if (attempt >= effectiveMax) {
 					return { status: "exhausted", error: haveError ? errorText : emptyFired ? "空响应" : "流意外结束", attempts: attempt, httpStatus: lastStatus };
 			}
-			if (config.retry.maxTotalWaitMs > 0 && Date.now() - t0 >= config.retry.maxTotalWaitMs) {
-				return { status: "exhausted", error: "达到累计等待上限", attempts: attempt, httpStatus: lastStatus };
-			}
-
 			// 退避等待后重试
 			stats.retried++;
 			const delay = computeDelay(config.retry, attempt, lastRetryAfterMs);
@@ -285,10 +276,10 @@ export function createExecutor(deps: {
 					label: c.label,
 					model: { provider: c.model.provider, id: c.model.id },
 					isPrimary: false,
-					produce: () =>
+					produce: (opts?: StreamOptions) =>
 						orig?.stream
-							? orig.stream.call(fbProvider, c.model, context, options)
-							: fbProvider.stream(c.model, context, options),
+							? orig.stream.call(fbProvider, c.model, context, opts ?? options)
+							: fbProvider.stream(c.model, context, opts ?? options),
 				});
 			}
 		} catch (e) {

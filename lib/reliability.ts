@@ -5,7 +5,7 @@ import {
 	type CircuitBreaker,
 } from "./circuit-breaker.js";
 import { getFailureCooldownMs } from "./failure-classifier.js";
-import { keyOf, modelPattern, debug } from "./core.js";
+import { keyOf, debug } from "./core.js";
 import type { ResilienceConfig } from "./config.js";
 
 // ============================================================================
@@ -36,12 +36,7 @@ export function createReliability(config: ResilienceConfig) {
 	}
 
 	function recordFailure(m: { provider: string; id: string }, error: string, statusCode?: number): void {
-		let cd = config.breaker.cooldownMs;
-		const label = `${m.provider}/${m.id}`;
-		for (const [pattern, o] of Object.entries(config.breaker.models)) {
-			if (modelPattern(pattern).test(label)) { cd = o.cooldownMs ?? cd; break; }
-		}
-		const { cooldownMs } = getFailureCooldownMs(error, cd, statusCode);
+		const { cooldownMs } = getFailureCooldownMs(error, config.breaker.cooldownMs, statusCode);
 		cooldowns.set(keyOf(m), Date.now() + cooldownMs);
 	}
 

@@ -22,14 +22,6 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
-export function modelPattern(pattern: string): RegExp {
-	const source = pattern
-		.split("*")
-		.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-		.join(".*");
-	return new RegExp(`^${source}$`, "i");
-}
-
 export function makeErrorEvent(message: string): AssistantMessageEvent {
 	return {
 		type: "error",
@@ -76,26 +68,6 @@ export function debug(msg: string): void {
 
 export const keyOf = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
 
-export function compileText(patterns: string[]): RegExp[] {
-	return patterns.map((p) => {
-		try { return new RegExp(p, "i"); } catch { return /$^/; }
-	});
-}
-
-/** 重试模式判定（mode=all 全重试；否则按 matchStatus/matchText 命中，allowlist=命中才重试，denylist=命中不重试） */
-export function shouldRetry(
-	retry: ResilienceConfig["retry"],
-	status: number | undefined,
-	errText: string,
-	compiled: RegExp[],
-): boolean {
-	if (retry.mode === "all") return true;
-	const hit =
-		(status !== undefined && retry.matchStatus.includes(status)) ||
-		compiled.some((re) => re.test(errText));
-	return retry.mode === "allowlist" ? hit : !hit;
-}
-
 export function computeDelay(retry: ResilienceConfig["retry"], attempt: number, retryAfterMs: number): number {
 	let delay: number;
 	if (retry.respectRetryAfter && retryAfterMs > 0) {
@@ -113,12 +85,6 @@ export function computeDelay(retry: ResilienceConfig["retry"], attempt: number, 
 	return delay;
 }
 
-export function ttftTimeoutFor(ttft: ResilienceConfig["ttft"], m: ModelInfo): number {
-	if (m) {
-		const label = `${m.provider}/${m.id}`;
-		for (const [pattern, o] of Object.entries(ttft.models)) {
-			if (modelPattern(pattern).test(label)) return o.firstTokenTimeoutMs ?? ttft.firstTokenTimeoutMs;
-		}
-	}
+export function ttftTimeoutFor(ttft: ResilienceConfig["ttft"]): number {
 	return ttft.firstTokenTimeoutMs;
 }

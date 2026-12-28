@@ -73,7 +73,7 @@ export default function (pi: ExtensionAPI) {
 				const ctx = liveCtx();
 				if (!ctx) return origStream.call(base, model, context, options); // 无有效 ctx：原样，不包（安全）
 				return executor.resilienceStream(
-					() => origStream.call(base, model, context, options),
+					(opts?: StreamOptions) => origStream.call(base, model, context, opts ?? options),
 					model ? { provider: model.provider, id: model.id } : undefined,
 					context,
 					options,
@@ -86,7 +86,7 @@ export default function (pi: ExtensionAPI) {
 				const ctx = liveCtx();
 				if (!ctx) return origSimple.call(base, model, context, options);
 				return executor.resilienceStream(
-					() => origSimple.call(base, model, context, options),
+					(opts?: StreamOptions) => origSimple.call(base, model, context, opts ?? options),
 					model ? { provider: model.provider, id: model.id } : undefined,
 					context,
 					options,
@@ -105,16 +105,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		activeCtx = ctx;
 		wrapProvider(ctx.model?.provider, ctx);
-		for (const fb of config.fallback.models) wrapProvider(fb.provider, ctx);
-		if (config.primary) wrapProvider(config.primary.provider, ctx);
+		wrapProvider(config.fallback.provider, ctx);
+		wrapProvider(config.primary.provider, ctx);
 		footer.setCurrentPhysical(ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 		footer.updateFooter(ctx);
 	});
 	pi.on("model_select", async (event, ctx) => {
 		activeCtx = ctx;
 		wrapProvider(event.model?.provider, ctx);
-		for (const fb of config.fallback.models) wrapProvider(fb.provider, ctx);
-		if (config.primary) wrapProvider(config.primary.provider, ctx);
+		wrapProvider(config.fallback.provider, ctx);
+		wrapProvider(config.primary.provider, ctx);
 		footer.setCurrentPhysical(event.model ? `${event.model.provider}/${event.model.id}` : undefined);
 		footer.updateFooter(ctx);
 	});
@@ -128,48 +128,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_fork", () => { footer.disposeTurnTimer(); });
 	pi.on("session_before_compact", () => { footer.disposeTurnTimer(); });
 
-	// ---- 虚拟模型 route：无缝换模型（pi 统计记实际 dispatch 的物理模型）----
-	// 用户选 pi-resilience/auto，pi 每次请求前调 route() 按电路选物理模型：
-	//   主健康 → 主；主熔断 → 第一个健康备用。retry 时跳过失败模型。
-	//   continuation 且 previous 健康 → 保留 previous（prompt cache）。
-	pi.registerVirtualModel({
-		provider: "pi-resilience",
-		id: "auto",
-		name: "Auto (resilience)",
-		thinkingLevels: ["off", "low", "medium", "high"],
-		route(request, ctx) {
-			const candidates = executor.buildCandidates(ctx);
-			if (candidates.length === 0) {
-				// 无候选：退到 previous（保缓存）；若无 previous 则报错
-				if (request.previous?.model) {
-					return { model: request.previous.model, thinkingLevel: request.previous.thinkingLevel ?? request.thinkingLevel };
-				}
-				throw new Error("pi-resilience: 无有效候选模型（检查 primary / fallback.models）");
-			}
-			const failedKey =
-				request.reason === "retry" && request.failed
-					? keyOf({ provider: request.failed.model.provider, id: request.failed.model.id })
-					: undefined;
-			// continuation：若 previous 健康，保留它（prompt cache 有效，无缝）
-			if (
-				request.reason !== "user" &&
-				request.previous &&
-				keyOf({ provider: request.previous.model.provider, id: request.previous.model.id }) !== failedKey &&
-				reliability.isHealthy(keyOf({ provider: request.previous.model.provider, id: request.previous.model.id }))
-			) {
-				return { model: request.previous.model, thinkingLevel: request.previous.thinkingLevel ?? request.thinkingLevel };
-			}
-			// 选第一个健康候选（跳过失败模型）
-			for (const c of candidates) {
-				if (c.key === failedKey) continue;
-				if (reliability.isHealthy(c.key)) return { model: c.model, thinkingLevel: request.thinkingLevel };
-			}
-			// 全部不健康：取第一个（非失败）候选去试（half-open 探测）
-			const first = candidates.find((c) => c.key !== failedKey) ?? candidates[0];
-			return { model: first.model, thinkingLevel: request.thinkingLevel };
-		},
-	});
-
 	// ---- 状态/统计命令 ----
 	pi.registerCommand("pi-resilience", {
 		description: "Show pi-resilience config, circuit states & session stats",
@@ -181,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 					`breaker=${config.breaker.enabled ? "on" : "off"}(阈值${config.breaker.failureThreshold},恢复${config.breaker.resetTimeoutMs}ms)`,
 			);
 			lines.push(
-				`备用=${config.fallback.models.map((f) => `${f.provider}/${f.model}`).join(",") || "无"}（×${config.fallback.maxAttempts}）`,
+				`备用=${config.fallback.provider}/${config.fallback.model}（×${config.fallback.maxAttempts}）`,
 			);
 			if (config.primary) lines.push(`主=${config.primary.provider}/${config.primary.model}`);
 			for (const [key, s] of reliability.breaker.circuits) {
