@@ -10,7 +10,15 @@ export interface CoolingEntry {
 	reason?: string;
 }
 
-export type Health = ReturnType<typeof createHealth>;
+export interface Health {
+	isHealthy(key: string): boolean;
+	remainingMs(key: string): number;
+	getCooling(key: string): CoolingEntry | undefined;
+	markCooling(model: { provider: string; id: string } | undefined, reason?: string): void;
+	markSuccess(model: { provider: string; id: string } | undefined): void;
+	reset(key?: string): void;
+	activeEntries(): [string, CoolingEntry][];
+}
 
 export function createHealth(cooldownMs: number) {
 	const cooling = new Map<string, CoolingEntry>();

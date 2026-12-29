@@ -66,6 +66,7 @@ async function runCase(options: {
 			},
 			ttft: { firstTokenTimeoutMs: 0 },
 			cooling: { cooldownMs: 60_000 },
+			degrade: { persist: false },
 		}),
 	);
 	symlinkSync(REPO, join(agentDir, "extensions", "pi-chains"));

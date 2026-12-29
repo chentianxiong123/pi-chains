@@ -8,10 +8,9 @@ import type {
 } from "@earendil-works/pi-ai";
 import * as piAiRuntime from "@earendil-works/pi-ai";
 import { loadConfig } from "../lib/config.js";
-import { createHealth } from "../lib/health.js";
 import { createPresenter } from "../lib/present.js";
 import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
-import { createScoreBoard } from "../lib/score.js";
+import { createGlobalState } from "../lib/state.js";
 import { pickRouteModel } from "../lib/chains.js";
 import { debug, keyOf, parseModelRef } from "../lib/core.js";
 
@@ -49,8 +48,9 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 
-	const health = createHealth(config.cooling.cooldownMs);
-	const scoring = createScoreBoard(config.scoring);
+	const state = createGlobalState(config);
+	const health = state.health;
+	const scoring = state.scoring;
 	const presenter = createPresenter(config, health);
 	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
 	const executor = createExecutor({ config, health, presenter, stats, scoring });
@@ -315,16 +315,16 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const raw = String(args ?? "").trim();
 			if (raw === "reset") {
-				health.reset();
-				scoring.reset();
+				state.resetAll();
 				presenter.update(ctx, { items: [] });
-				ctx.ui.notify("pi-chains: 已清除所有模型冷却与评分样本", "info");
+				ctx.ui.notify("pi-chains: 已清除全局模型冷却/降级与评分样本", "info");
 				return;
 			}
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
 			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
 			lines.push(`评分: ${config.scoring.enabled ? "on" : "off"} | minSamples=${config.scoring.minSamples} window=${config.scoring.window} warmup=${config.scoring.warmup} | 成功率×${config.scoring.successRateWeight} − min(首字秒×${config.scoring.ttftWeight}, ${config.scoring.ttftPenaltyCap}) − 失败率×${config.scoring.failurePenalty}`);
+			lines.push(`全局降级: ${config.degrade.enabled ? "on" : "off"} | 窗口 ${Math.round(config.degrade.windowMs / 1000)}s 样本≥${config.degrade.minSamples} 失败率≥${config.degrade.failureRate} 或 连续失败≥${config.degrade.consecutiveFailures} → 冷却 ${Math.round(config.degrade.cooldownMs / 1000)}s | 共享=${config.degrade.persist ? (state.filePath ?? "on") : "off(仅进程内)"}`);
 			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
 			for (const id of chainIds) {
 				lines.push(`  pi-chains/${id}: ${config.chains[id].join(" → ")}`);

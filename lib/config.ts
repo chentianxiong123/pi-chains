@@ -33,6 +33,24 @@ export interface ResilienceConfig {
 		/** 模型失败后冷却毫秒 */
 		cooldownMs: number;
 	};
+	/** 全局模型降级/冷却（跨虚拟链、跨 pi 进程共享状态文件；物理模型直选不用） */
+	degrade: {
+		enabled: boolean;
+		/** 是否落共享状态文件（true=跨进程全局；false=仅当前进程内存） */
+		persist: boolean;
+		/** 共享状态文件路径；空字符串用默认 ~/.pi/pi-chains-state.json；PI_CHAINS_STATE 可覆盖 */
+		statePath: string;
+		/** 时间窗毫秒（“这段时间”内的样本参与降级判断） */
+		windowMs: number;
+		/** 时间窗内至少多少个样本才判断降级 */
+		minSamples: number;
+		/** 失败率阈值 0..1 */
+		failureRate: number;
+		/** 连续失败阈值 */
+		consecutiveFailures: number;
+		/** 降级/冷却时长毫秒 */
+		cooldownMs: number;
+	};
 	/** 虚拟模型链动态评分（只影响虚拟模型 route 选谁；物理模型直选不用；所有参数可配） */
 	scoring: {
 		enabled: boolean;
@@ -74,6 +92,16 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 		firstTokenTimeoutMs: 20_000,
 	},
 	cooling: {
+		cooldownMs: 120_000,
+	},
+	degrade: {
+		enabled: true,
+		persist: true,
+		statePath: "~/.pi/pi-chains-state.json",
+		windowMs: 600_000,
+		minSamples: 3,
+		failureRate: 0.5,
+		consecutiveFailures: 3,
 		cooldownMs: 120_000,
 	},
 	scoring: {
@@ -129,6 +157,12 @@ export function loadConfig(): ResilienceConfig {
 	if (!Number.isFinite(cfg.scoring.minSamples) || cfg.scoring.minSamples < 1) cfg.scoring.minSamples = DEFAULT_CONFIG.scoring.minSamples;
 	if (!Number.isFinite(cfg.scoring.window) || cfg.scoring.window < cfg.scoring.minSamples) cfg.scoring.window = DEFAULT_CONFIG.scoring.window;
 	if (!["least-samples", "chain", "off"].includes(cfg.scoring.warmup)) cfg.scoring.warmup = DEFAULT_CONFIG.scoring.warmup;
+	if (!Number.isFinite(cfg.degrade.windowMs) || cfg.degrade.windowMs < 0) cfg.degrade.windowMs = DEFAULT_CONFIG.degrade.windowMs;
+	if (!Number.isFinite(cfg.degrade.minSamples) || cfg.degrade.minSamples < 1) cfg.degrade.minSamples = DEFAULT_CONFIG.degrade.minSamples;
+	if (!Number.isFinite(cfg.degrade.failureRate) || cfg.degrade.failureRate < 0 || cfg.degrade.failureRate > 1) cfg.degrade.failureRate = DEFAULT_CONFIG.degrade.failureRate;
+	if (!Number.isFinite(cfg.degrade.consecutiveFailures) || cfg.degrade.consecutiveFailures < 1) cfg.degrade.consecutiveFailures = DEFAULT_CONFIG.degrade.consecutiveFailures;
+	if (!Number.isFinite(cfg.degrade.cooldownMs) || cfg.degrade.cooldownMs < 0) cfg.degrade.cooldownMs = DEFAULT_CONFIG.degrade.cooldownMs;
+	if (typeof cfg.degrade.statePath !== "string") cfg.degrade.statePath = DEFAULT_CONFIG.degrade.statePath;
 	for (const key of ["successRateWeight", "ttftWeight", "ttftPenaltyCap", "failurePenalty"] as const) {
 		if (!Number.isFinite(cfg.scoring[key]) || cfg.scoring[key] < 0) cfg.scoring[key] = DEFAULT_CONFIG.scoring[key];
 	}

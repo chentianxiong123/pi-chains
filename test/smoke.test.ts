@@ -33,6 +33,7 @@ beforeAll(() => {
 	writeFileSync(cfgFile, JSON.stringify({
 		enabled: true,
 		chains: { auto: ["fake/m1", "fake/m2"] },
+		degrade: { persist: false },
 	}));
 	process.env.PI_CHAINS_CONFIG = cfgFile;
 });

@@ -47,6 +47,16 @@ pi install git:github.com/chentianxiong123/pi-chains
   },
   "ttft": { "firstTokenTimeoutMs": 20000 },
   "cooling": { "cooldownMs": 120000 },
+  "degrade": {
+    "enabled": true,
+    "persist": true,
+    "statePath": "~/.pi/pi-chains-state.json",
+    "windowMs": 600000,
+    "minSamples": 3,
+    "failureRate": 0.5,
+    "consecutiveFailures": 3,
+    "cooldownMs": 120000
+  },
   "scoring": {
     "enabled": true,
     "minSamples": 3,
@@ -73,6 +83,14 @@ pi install git:github.com/chentianxiong123/pi-chains
 | `retry.fatalStatus` | `[]` | 额外致命 HTTP 状态码（最高优先级，覆盖可重试判断） |
 | `retry.retryKeywords` | `[]` | 额外可重试文本关键词 |
 | `retry.fatalKeywords` | `[]` | 额外致命文本关键词（优先级最高） |
+| `degrade.enabled` | `true` | 是否启用全局失败降级（跨虚拟链/跨进程） |
+| `degrade.persist` | `true` | 状态写共享文件（跨 pi 进程/会话全局）；`false` 仅当前进程内存 |
+| `degrade.statePath` | `~/.pi/pi-chains-state.json` | 共享状态文件路径（`PI_CHAINS_STATE` 可覆盖） |
+| `degrade.windowMs` | `600000` | 降级判断时间窗 |
+| `degrade.minSamples` | `3` | 时间窗内最少样本数 |
+| `degrade.failureRate` | `0.5` | 失败率阈值（0..1） |
+| `degrade.consecutiveFailures` | `3` | 连续失败阈值 |
+| `degrade.cooldownMs` | `120000` | 全局降级/冷却时长 |
 | `scoring.enabled` | `true` | 虚拟模型链是否启用动态评分选路（物理模型直选不受影响） |
 | `scoring.minSamples` | `3` | 候选样本达到此数才按分数选；不足时按 `warmup` 采样 |
 | `scoring.window` | `20` | 每个候选的滑动窗口样本数 |
@@ -87,6 +105,17 @@ pi install git:github.com/chentianxiong123/pi-chains
 同分保持链顺序。`/pi-chains reset` 会清空冷却和评分样本。所有评分/重试/看门狗/冷却参数都在配置里，没有写死在代码里的算法常数（只有公式结构固定：成功率优先、首字延迟扣分、失败惩罚）。
 
 环境变量：`PI_CHAINS_CONFIG`（覆盖配置文件路径）、`PI_CHAINS_DEBUG`（stderr 调试日志）。
+
+
+### 全局降级（类似网关，跨进程共享）
+
+- 模型健康/评分/降级状态按 `provider/model` 存在共享文件（默认 `~/.pi/pi-chains-state.json`），多个 pi 进程/终端/pi-web 会话/SDK 会话读写同一份
+- 任一虚拟链请求结果写回全局账本：成功记首字样本；重试耗尽记失败样本
+- 某模型在 `degrade.windowMs` 时间窗内样本 ≥ `minSamples`，且失败率 ≥ `failureRate` **或** 连续失败 ≥ `consecutiveFailures` → 全局降级（冷却 `cooldownMs`），**所有虚拟链**同时跳过它；只有全冷却时才兜底试第一个
+- 成功一次清除冷却与连续失败；冷却到期后回到候选池，但失败样本仍在时间窗内，分数低，需要新的成功样本拉回
+- 文件写入用锁文件 + 最新文件合并 + 临时文件 rename 原子替换；锁超时/写失败 fail-open（只更新本进程内存，不阻断请求）
+- `/pi-chains reset` 清空共享状态（所有进程可见）；`PI_CHAINS_STATE` 可指定状态文件路径
+- 物理模型直选完全不参与全局状态（pi 原生行为）
 
 ## 失败分类（简化版）
 
@@ -116,6 +145,6 @@ pi install git:github.com/chentianxiong123/pi-chains
 bun test test/
 ```
 
-覆盖：分类器（含可配状态码/关键词规则）、冷却时间表、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（只重试不切模型不冷却）、呈现层、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理模型直选只重试不切备用）。
+覆盖：分类器（含可配状态码/关键词规则）、冷却时间表、全局共享状态（文件持久化/跨实例/跨进程子进程/降级失败率与连续失败规则/成功清理/reset）、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（只重试不切模型不冷却）、呈现层、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理模型直选只重试不切备用）。
 
 > 设计文档：`docs/decoupling-retry-and-virtual-model.md`（重试与虚拟模型解耦最终方向）。

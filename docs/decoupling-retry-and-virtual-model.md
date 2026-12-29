@@ -64,6 +64,18 @@
   - 仅虚拟模型链记录冷却/评分/切换；物理模型直选不评分不冷却不切换
 - 切模型只发生在用户配置的链内；链长度 1 = 不切；没有任何“链外自动选择”
 
+## 2.5 全局模型健康/降级（类似网关，跨进程共享）
+
+- `provider/model` 的样本/连续失败/冷却到期时间存共享文件（默认 `~/.pi/pi-chains-state.json`，`PI_CHAINS_STATE` 可覆盖，`degrade.persist=false` 则仅进程内）
+- 多个 pi 进程/终端、pi-web 会话、SDK 会话共享同一份账本：
+  - pi-web 源码虽在同一 Node 进程内跑多个会话（`createAgentSessionFromServices`），但每个会话独立 `ExtensionRunner`/factory，闭包状态不共享
+  - pi-cpui/CLI 每个 tab/进程各自 `pi --mode rpc`/独立进程
+  - SDK 可能同进程或子进程，均不可靠依赖内存单例
+- 时间窗降级规则：`windowMs` 内样本 ≥ `minSamples` 且（失败率 ≥ `failureRate` 或 连续失败 ≥ `consecutiveFailures`）→ 全局冷却 `degrade.cooldownMs`，所有虚拟链跳过该模型
+- 成功一次清冷却/连续失败；冷却到期回候选池但失败样本仍留窗口、分数低
+- 写：锁文件 + 读最新文件合并 + 临时文件 rename；锁超时/失败 fail-open；读：内存缓存 + 文件变化刷新
+- 只有虚拟链请求产生/使用全局状态；物理模型直选不参与
+
 ## 3. 呈现层
 
 - 通用：底部一行 status + `/pi-chains` 查看 + `/pi-chains reset` 清冷却与评分样本
@@ -85,6 +97,11 @@
   },
   "ttft": { "firstTokenTimeoutMs": 20000 },
   "cooling": { "cooldownMs": 120000 },
+  "degrade": {
+    "enabled": true, "persist": true, "statePath": "~/.pi/pi-chains-state.json",
+    "windowMs": 600000, "minSamples": 3, "failureRate": 0.5,
+    "consecutiveFailures": 3, "cooldownMs": 120000
+  },
   "scoring": {
     "enabled": true, "minSamples": 3, "window": 20, "warmup": "least-samples",
     "successRateWeight": 100, "ttftWeight": 10, "ttftPenaltyCap": 50, "failurePenalty": 0
@@ -93,7 +110,7 @@
 ```
 
 - `retry` / `ttft`：全局重试能力，独立于 `chains`；`retry` 还可配 `retryStatus/fatalStatus/retryKeywords/fatalKeywords` 改分类规则
-- `chains` / `cooling` / `scoring`：只属于虚拟模型链
+- `chains` / `cooling` / `scoring` / `degrade`：只属于虚拟模型链（`degrade` 状态跨进程共享）
 - `scoring` 全参数可配：`enabled/minSamples/window/warmup/successRateWeight/ttftWeight/ttftPenaltyCap/failurePenalty`
 - 评分样本与冷却只在内存，重启清空；`/pi-chains reset` 手动清
 
@@ -112,10 +129,11 @@
 
 1. `lib/retry.ts`：独立单模型重试核心（无虚拟/链/评分/冷却依赖）
 2. `lib/score.ts`：虚拟模型动态评分 ScoreBoard（窗口/预热/公式/reset）
-3. `lib/chains.ts`：能力硬过滤 + 动态评分选路 + 冷却/retry 排除
-4. `lib/executor.ts`：组合重试核心；虚拟模型链记分/冷却/切候选；物理直选只重试
-5. `extensions/pi-chains.ts`：官方 `registerVirtualModel`；链 id 来自官方选择态 `ctx.model`；双运行时流钩子；`/pi-chains` 显示评分
-6. 测试（全部假测）：81 项全绿，含动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
+3. `lib/state.ts`：跨进程共享状态（文件锁/原子写/TTL/失败率与连续失败降级/内存缓存）
+4. `lib/chains.ts`：能力硬过滤 + 动态评分选路 + 全局冷却/retry 排除
+5. `lib/executor.ts`：组合重试核心；虚拟模型链记分/冷却/切候选；物理直选只重试
+6. `extensions/pi-chains.ts`：官方 `registerVirtualModel`；链 id 来自官方选择态 `ctx.model`；双运行时流钩子；`/pi-chains` 显示评分/全局降级
+7. 测试（全部假测）：90 项全绿，含跨进程状态文件子进程测试/动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
 
 ## 7. 当前环境状态
 
