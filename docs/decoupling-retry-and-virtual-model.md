@@ -50,9 +50,12 @@
   - **重试**：`reason === "retry"` 且带 `failed.model` → 尽量排除 failed 模型，从其它候选选。
   - **健康**：跳过 cooling 中的候选；全冷却时仍从可用候选里选（避免死锁）。
   - **动态评分**：
-    - 每个候选维护滑动窗口样本（默认 window=20）：成功记 `{ok:true, ttftMs}`，耗尽失败记 `{ok:false}`；
-    - 样本不足 `minSamples`（默认 3）的候选按链顺序优先预热采样；
-    - 样本够了：`score = 成功率 × 100 − min(平均首字毫秒 / 100, 50)`；选分数最高者，同分保持链顺序；
+    - 每个候选维护滑动窗口样本（`scoring.window`，默认 20）：成功记 `{ok:true, ttftMs}`，耗尽失败记 `{ok:false}`；
+    - 样本不足 `scoring.minSamples`（默认 3）时按 `scoring.warmup` 预热：
+      `least-samples`（默认，优先样本最少者，均匀采样）/ `chain`（按链顺序补满）/ `off`（不探索冷候选）；
+    - 样本够了按可配公式评分：
+      `score = 成功率 × successRateWeight − min(平均首字秒 × ttftWeight, ttftPenaltyCap) − 失败率 × failurePenalty`
+      默认 100 / 10 / 50 / 0；选分数最高者，同分保持链顺序；
     - 不保留 previous 粘性（虚拟模型为速度，接受换模型丢缓存）。
 - 请求执行时（选中虚拟模型才有）：
   - 遍历链上候选；每个候选调用重试层
@@ -75,15 +78,23 @@
   "enabled": true,
   "showStatus": true,
   "chains": { "auto": ["provider/model-a", "provider/model-b"] },
-  "retry": { "maxAttempts": 3, "backoff": { "baseDelayMs": 3000, "maxDelayMs": 60000, "multiplier": 2, "jitter": 0.1 } },
+  "retry": {
+    "maxAttempts": 3,
+    "backoff": { "baseDelayMs": 3000, "maxDelayMs": 60000, "multiplier": 2, "jitter": 0.1 },
+    "retryStatus": [], "fatalStatus": [], "retryKeywords": [], "fatalKeywords": []
+  },
   "ttft": { "firstTokenTimeoutMs": 20000 },
   "cooling": { "cooldownMs": 120000 },
-  "scoring": { "enabled": true, "minSamples": 3, "window": 20 }
+  "scoring": {
+    "enabled": true, "minSamples": 3, "window": 20, "warmup": "least-samples",
+    "successRateWeight": 100, "ttftWeight": 10, "ttftPenaltyCap": 50, "failurePenalty": 0
+  }
 }
 ```
 
-- `retry` / `ttft`：全局重试能力，独立于 `chains`
+- `retry` / `ttft`：全局重试能力，独立于 `chains`；`retry` 还可配 `retryStatus/fatalStatus/retryKeywords/fatalKeywords` 改分类规则
 - `chains` / `cooling` / `scoring`：只属于虚拟模型链
+- `scoring` 全参数可配：`enabled/minSamples/window/warmup/successRateWeight/ttftWeight/ttftPenaltyCap/failurePenalty`
 - 评分样本与冷却只在内存，重启清空；`/pi-chains reset` 手动清
 
 ## 5. 明确不要
@@ -104,7 +115,7 @@
 3. `lib/chains.ts`：能力硬过滤 + 动态评分选路 + 冷却/retry 排除
 4. `lib/executor.ts`：组合重试核心；虚拟模型链记分/冷却/切候选；物理直选只重试
 5. `extensions/pi-chains.ts`：官方 `registerVirtualModel`；链 id 来自官方选择态 `ctx.model`；双运行时流钩子；`/pi-chains` 显示评分
-6. 测试（全部假测）：65 项全绿，含动态评分/能力过滤/物理直选 E2E
+6. 测试（全部假测）：81 项全绿，含动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
 
 ## 7. 当前环境状态
 

@@ -51,3 +51,21 @@ describe("失败分类（简化版）", () => {
 		expect(classifyFailure("connect to 127.1.2.3:8080 failed")).toEqual({ kind: "unknown", retryable: false });
 	});
 });
+describe("分类规则可配置（classify rules）", () => {
+	test("fatalStatus 覆盖内置可重试（500 可被设成致命）", () => {
+		expect(classifyFailure("anything", 500, { fatalStatus: [500] })).toEqual({ kind: "client", retryable: false });
+	});
+
+	test("retryStatus 把额外状态码设成可重试（409）", () => {
+		expect(classifyFailure("anything", 409)).toEqual({ kind: "client", retryable: false });
+		expect(classifyFailure("anything", 409, { retryStatus: [409] })).toEqual({ kind: "custom", retryable: true });
+	});
+
+	test("fatalKeywords 最高优先级（可把我能配置的 quota 设成致命）", () => {
+		expect(classifyFailure("insufficient_quota", undefined, { fatalKeywords: ["insufficient_quota"] })).toEqual({ kind: "client", retryable: false });
+	});
+
+	test("retryKeywords 追加可重试关键词", () => {
+		expect(classifyFailure("weird upstream glitch", undefined, { retryKeywords: ["glitch"] })).toEqual({ kind: "custom", retryable: true });
+	});
+});

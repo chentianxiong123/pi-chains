@@ -61,3 +61,17 @@ describe("虚拟模型动态评分 ScoreBoard", () => {
 		expect(s.score("a")).toBeUndefined();
 	});
 });
+describe("评分公式参数可配置", () => {
+	test("自定义 ttftWeight / cap / failurePenalty / successRateWeight", () => {
+		const s = createScoreBoard({ minSamples: 2, window: 10, successRateWeight: 50, ttftWeight: 20, ttftPenaltyCap: 80, failurePenalty: 40 });
+		s.recordSuccess("a", 1000);
+		s.recordFailure("a");
+		// 成功率0.5*50=25；均首字1s*20=20；失败率0.5*40=20 → -15
+		expect(s.score("a")).toBeCloseTo(-15, 5);
+	});
+
+	test("warmup 属性透出", () => {
+		expect(createScoreBoard({ warmup: "chain" }).warmup).toBe("chain");
+		expect(createScoreBoard({}).warmup).toBe("least-samples");
+	});
+});

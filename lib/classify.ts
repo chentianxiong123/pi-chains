@@ -4,11 +4,19 @@
 // 只回答一件事：这个错误值不值得在同模型内重试。
 // ============================================================================
 
-export type FailureKind = "rate-limit" | "server" | "timeout" | "network" | "auth" | "abort" | "client" | "unknown";
+export type FailureKind = "rate-limit" | "server" | "timeout" | "network" | "auth" | "abort" | "client" | "custom" | "unknown";
 
 export interface FailureClassification {
 	kind: FailureKind;
 	retryable: boolean;
+}
+
+/** 可由 config.retry 配置的分类规则（全部可配） */
+export interface ClassifyRules {
+	retryStatus?: number[];
+	fatalStatus?: number[];
+	retryKeywords?: string[];
+	fatalKeywords?: string[];
 }
 
 function parseErrorBody(text: string): { type?: string } {
@@ -39,21 +47,32 @@ function statusFromText(text: string): number | undefined {
 	return KNOWN_HTTP_STATUS.has(code) ? code : undefined;
 }
 
-export function classifyFailure(error: string, statusCode?: number): FailureClassification {
+export function classifyFailure(error: string, statusCode?: number, rules?: ClassifyRules): FailureClassification {
 	const text = error || "";
 	const lower = text.toLowerCase();
 	const status = Number.isFinite(statusCode) ? Number(statusCode) : statusFromText(text);
+	const fatalStatus = rules?.fatalStatus ?? [];
+	const retryStatus = rules?.retryStatus ?? [];
+	const fatalKeywords = (rules?.fatalKeywords ?? []).map((k) => k.toLowerCase()).filter(Boolean);
+	const retryKeywords = (rules?.retryKeywords ?? []).map((k) => k.toLowerCase()).filter(Boolean);
 
 	if (lower.includes("aborterror") || lower.includes("operation was aborted") || lower.includes("request was aborted")) {
 		return { kind: "abort", retryable: false };
 	}
 
+	// 可配：致命关键词最高优先级（覆盖内置判断）
+	if (fatalKeywords.some((k) => lower.includes(k))) {
+		return { kind: "client", retryable: false };
+	}
+
 	// ① 数字 HTTP 状态码
 	if (status !== undefined) {
+		if (fatalStatus.includes(status)) return { kind: "client", retryable: false };
 		if (status === 401 || status === 403) return { kind: "auth", retryable: false };
 		if (status === 429) return { kind: "rate-limit", retryable: true };
 		if (status === 408) return { kind: "timeout", retryable: true };
 		if (status >= 500) return { kind: "server", retryable: true };
+		if (retryStatus.includes(status)) return { kind: "custom", retryable: true };
 		return { kind: "client", retryable: false };
 	}
 
@@ -79,6 +98,11 @@ export function classifyFailure(error: string, statusCode?: number): FailureClas
 		lower.includes("socket hang up") || lower.includes("fetch failed")
 	) {
 		return { kind: "network", retryable: true };
+	}
+
+	// 可配：额外可重试关键词（在内置文本兜底之前）
+	if (retryKeywords.some((k) => lower.includes(k))) {
+		return { kind: "custom", retryable: true };
 	}
 
 	// ④ 文本兜底

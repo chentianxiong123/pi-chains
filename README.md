@@ -39,11 +39,24 @@ pi install git:github.com/chentianxiong123/pi-chains
   },
   "retry": {
     "maxAttempts": 3,
-    "backoff": { "baseDelayMs": 3000, "maxDelayMs": 60000, "multiplier": 2, "jitter": 0.1 }
+    "backoff": { "baseDelayMs": 3000, "maxDelayMs": 60000, "multiplier": 2, "jitter": 0.1 },
+    "retryStatus": [],
+    "fatalStatus": [],
+    "retryKeywords": [],
+    "fatalKeywords": []
   },
   "ttft": { "firstTokenTimeoutMs": 20000 },
   "cooling": { "cooldownMs": 120000 },
-  "scoring": { "enabled": true, "minSamples": 3, "window": 20 }
+  "scoring": {
+    "enabled": true,
+    "minSamples": 3,
+    "window": 20,
+    "warmup": "least-samples",
+    "successRateWeight": 100,
+    "ttftWeight": 10,
+    "ttftPenaltyCap": 50,
+    "failurePenalty": 0
+  }
 }
 ```
 
@@ -56,11 +69,22 @@ pi install git:github.com/chentianxiong123/pi-chains
 | `retry.backoff` | 3000/60000/2/0.1 | 基础延迟 / 上限 / 指数倍数 / 抖动 |
 | `ttft.firstTokenTimeoutMs` | `20000` | 首字看门狗毫秒；`0` 关闭。首字到达即停表 |
 | `cooling.cooldownMs` | `120000` | 模型失败后冷却毫秒；`0` 不冷却 |
+| `retry.retryStatus` | `[]` | 额外可重试 HTTP 状态码（并集到内置 408/429/5xx） |
+| `retry.fatalStatus` | `[]` | 额外致命 HTTP 状态码（最高优先级，覆盖可重试判断） |
+| `retry.retryKeywords` | `[]` | 额外可重试文本关键词 |
+| `retry.fatalKeywords` | `[]` | 额外致命文本关键词（优先级最高） |
 | `scoring.enabled` | `true` | 虚拟模型链是否启用动态评分选路（物理模型直选不受影响） |
-| `scoring.minSamples` | `3` | 候选样本达到此数才按分数选；不足时按链顺序预热采样 |
+| `scoring.minSamples` | `3` | 候选样本达到此数才按分数选；不足时按 `warmup` 采样 |
 | `scoring.window` | `20` | 每个候选的滑动窗口样本数 |
+| `scoring.warmup` | `least-samples` | 冷启动预热策略：`least-samples` 均匀采样 / `chain` 按链顺序补满 / `off` 不探索冷候选 |
+| `scoring.successRateWeight` | `100` | 成功率满分权重 |
+| `scoring.ttftWeight` | `10` | 平均首字每秒扣多少分 |
+| `scoring.ttftPenaltyCap` | `50` | 首字延迟最多扣多少分 |
+| `scoring.failurePenalty` | `0` | 失败率（0..1）额外扣分（100% 失败率时扣多少） |
 
-评分公式：`score = 成功率 × 100 − min(平均首字毫秒 / 100, 50)`；同分保持链顺序。`/pi-chains reset` 会清空冷却和评分样本。
+评分公式（全部系数可配）：
+`score = 成功率 × successRateWeight − min(平均首字秒 × ttftWeight, ttftPenaltyCap) − 失败率 × failurePenalty`
+同分保持链顺序。`/pi-chains reset` 会清空冷却和评分样本。所有评分/重试/看门狗/冷却参数都在配置里，没有写死在代码里的算法常数（只有公式结构固定：成功率优先、首字延迟扣分、失败惩罚）。
 
 环境变量：`PI_CHAINS_CONFIG`（覆盖配置文件路径）、`PI_CHAINS_DEBUG`（stderr 调试日志）。
 
@@ -92,6 +116,6 @@ pi install git:github.com/chentianxiong123/pi-chains
 bun test test/
 ```
 
-覆盖：分类器、冷却时间表、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（只重试不切模型不冷却）、呈现层、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理模型直选只重试不切备用）。
+覆盖：分类器（含可配状态码/关键词规则）、冷却时间表、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（只重试不切模型不冷却）、呈现层、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理模型直选只重试不切备用）。
 
 > 设计文档：`docs/decoupling-retry-and-virtual-model.md`（重试与虚拟模型解耦最终方向）。

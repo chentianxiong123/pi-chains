@@ -147,7 +147,12 @@ export function createRetryCore(deps: RetryCoreDeps) {
 
 			const cls = timeoutFired || emptyFired
 				? { kind: "timeout" as FailureKind, retryable: true }
-				: classifyFailure(errorText, attemptStatus);
+				: classifyFailure(errorText, attemptStatus, {
+						retryStatus: retry.retryStatus,
+						fatalStatus: retry.fatalStatus,
+						retryKeywords: retry.retryKeywords,
+						fatalKeywords: retry.fatalKeywords,
+					});
 
 			if (!cls.retryable) {
 				return { status: "nonRetryable", error: errorText, httpStatus: attemptStatus, kind: cls.kind };

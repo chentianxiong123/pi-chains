@@ -69,21 +69,35 @@ export function pickRouteModel<T extends RouteModel>(
 	const candidates = healthy.length > 0 ? healthy : pool;
 
 	if (scoring) {
-		// 预热：样本不够的候选优先各采几次，否则冷候选永远没机会比较
-		for (const m of candidates) {
-			if (!scoring.hasEnoughSamples(keyOf(m))) return m;
+		// 预热策略可配：least-samples / chain / off
+		const insufficient = candidates.filter((m) => !scoring.hasEnoughSamples(keyOf(m)));
+		if (scoring.warmup !== "off" && insufficient.length > 0) {
+			if (scoring.warmup === "least-samples") {
+				let best = insufficient[0];
+				let bestCount = scoring.samples(keyOf(best)).length;
+				for (let i = 1; i < insufficient.length; i++) {
+					const count = scoring.samples(keyOf(insufficient[i])).length;
+					if (count < bestCount) {
+						best = insufficient[i];
+						bestCount = count;
+					}
+				}
+				return best;
+			}
+			return insufficient[0]; // chain
 		}
-		// 动态评分：样本够了，选分数最高者；同分保持链顺序
-		let best = candidates[0];
-		let bestScore = scoring.score(keyOf(best)) ?? -Infinity;
-		for (let i = 1; i < candidates.length; i++) {
-			const s = scoring.score(keyOf(candidates[i])) ?? -Infinity;
+		// 动态评分：样本够了，选分数最高者；同分保持链顺序；无分数候选不参与（warmup=off 时）
+		let best: T | undefined;
+		let bestScore = -Infinity;
+		for (const m of candidates) {
+			const s = scoring.score(keyOf(m));
+			if (s === undefined) continue;
 			if (s > bestScore) {
-				best = candidates[i];
+				best = m;
 				bestScore = s;
 			}
 		}
-		return best;
+		return best ?? candidates[0];
 	}
 
 	return candidates[0];

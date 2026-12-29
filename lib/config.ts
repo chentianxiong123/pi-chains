@@ -16,6 +16,14 @@ export interface ResilienceConfig {
 	retry: {
 		maxAttempts: number;
 		backoff: { baseDelayMs: number; maxDelayMs: number; multiplier: number; jitter: number };
+		/** 额外可重试 HTTP 状态码（并集到内置 408/429/5xx） */
+		retryStatus: number[];
+		/** 额外致命 HTTP 状态码（最高优先级，覆盖内置可重试判断） */
+		fatalStatus: number[];
+		/** 额外可重试文本关键词 */
+		retryKeywords: string[];
+		/** 额外致命文本关键词（优先级高于可重试关键词/内置文本判断） */
+		fatalKeywords: string[];
 	};
 	ttft: {
 		/** 首字超时毫秒；0 关闭 */
@@ -25,13 +33,28 @@ export interface ResilienceConfig {
 		/** 模型失败后冷却毫秒 */
 		cooldownMs: number;
 	};
-	/** 虚拟模型链动态评分（只影响虚拟模型 route 选谁；物理模型直选不用） */
+	/** 虚拟模型链动态评分（只影响虚拟模型 route 选谁；物理模型直选不用；所有参数可配） */
 	scoring: {
 		enabled: boolean;
-		/** 候选样本达到这个数才参与按分数排序；不足时按链顺序预热采样 */
+		/** 候选样本达到这个数才参与按分数排序；不足时按预热策略采样 */
 		minSamples: number;
 		/** 滑动窗口样本数 */
 		window: number;
+		/**
+		 * 样本不足 minSamples 时的预热策略：
+		 *   least-samples: 优先样本最少的候选（均匀采样，推荐）
+		 *   chain:         按链顺序给第一个样本不足的候选补样本
+		 *   off:           不预热；只从已有分数的候选中选，分数不足不被选
+		 */
+		warmup: "least-samples" | "chain" | "off";
+		/** 成功率满分权重 */
+		successRateWeight: number;
+		/** 平均首字延迟每 1 秒扣多少分 */
+		ttftWeight: number;
+		/** 首字延迟最多扣多少分（封顶） */
+		ttftPenaltyCap: number;
+		/** 失败率（0..1）额外扣分（满分 100% 失败率时扣多少） */
+		failurePenalty: number;
 	};
 }
 
@@ -42,6 +65,10 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 	retry: {
 		maxAttempts: 3,
 		backoff: { baseDelayMs: 3000, maxDelayMs: 60000, multiplier: 2, jitter: 0.1 },
+		retryStatus: [],
+		fatalStatus: [],
+		retryKeywords: [],
+		fatalKeywords: [],
 	},
 	ttft: {
 		firstTokenTimeoutMs: 20_000,
@@ -53,6 +80,11 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 		enabled: true,
 		minSamples: 3,
 		window: 20,
+		warmup: "least-samples",
+		successRateWeight: 100,
+		ttftWeight: 10,
+		ttftPenaltyCap: 50,
+		failurePenalty: 0,
 	},
 };
 
@@ -85,8 +117,20 @@ export function loadConfig(): ResilienceConfig {
 	if (!Number.isFinite(cfg.retry.maxAttempts) || cfg.retry.maxAttempts < 1) cfg.retry.maxAttempts = DEFAULT_CONFIG.retry.maxAttempts;
 	if (!Number.isFinite(cfg.ttft.firstTokenTimeoutMs) || cfg.ttft.firstTokenTimeoutMs < 0) cfg.ttft.firstTokenTimeoutMs = DEFAULT_CONFIG.ttft.firstTokenTimeoutMs;
 	if (!Number.isFinite(cfg.cooling.cooldownMs) || cfg.cooling.cooldownMs < 0) cfg.cooling.cooldownMs = DEFAULT_CONFIG.cooling.cooldownMs;
+	if (!Array.isArray(cfg.retry.retryStatus)) cfg.retry.retryStatus = [];
+	if (!Array.isArray(cfg.retry.fatalStatus)) cfg.retry.fatalStatus = [];
+	if (!Array.isArray(cfg.retry.retryKeywords)) cfg.retry.retryKeywords = [];
+	if (!Array.isArray(cfg.retry.fatalKeywords)) cfg.retry.fatalKeywords = [];
+	cfg.retry.retryStatus = cfg.retry.retryStatus.filter((n) => Number.isFinite(n));
+	cfg.retry.fatalStatus = cfg.retry.fatalStatus.filter((n) => Number.isFinite(n));
+	cfg.retry.retryKeywords = cfg.retry.retryKeywords.filter((k) => typeof k === "string" && k.length > 0);
+	cfg.retry.fatalKeywords = cfg.retry.fatalKeywords.filter((k) => typeof k === "string" && k.length > 0);
 	if (!cfg.chains || typeof cfg.chains !== "object" || Array.isArray(cfg.chains)) cfg.chains = {};
 	if (!Number.isFinite(cfg.scoring.minSamples) || cfg.scoring.minSamples < 1) cfg.scoring.minSamples = DEFAULT_CONFIG.scoring.minSamples;
 	if (!Number.isFinite(cfg.scoring.window) || cfg.scoring.window < cfg.scoring.minSamples) cfg.scoring.window = DEFAULT_CONFIG.scoring.window;
+	if (!["least-samples", "chain", "off"].includes(cfg.scoring.warmup)) cfg.scoring.warmup = DEFAULT_CONFIG.scoring.warmup;
+	for (const key of ["successRateWeight", "ttftWeight", "ttftPenaltyCap", "failurePenalty"] as const) {
+		if (!Number.isFinite(cfg.scoring[key]) || cfg.scoring[key] < 0) cfg.scoring[key] = DEFAULT_CONFIG.scoring[key];
+	}
 	return cfg;
 }

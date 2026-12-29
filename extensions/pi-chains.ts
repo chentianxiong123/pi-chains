@@ -50,7 +50,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	const health = createHealth(config.cooling.cooldownMs);
-	const scoring = createScoreBoard({ minSamples: config.scoring.minSamples, window: config.scoring.window });
+	const scoring = createScoreBoard(config.scoring);
 	const presenter = createPresenter(config, health);
 	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
 	const executor = createExecutor({ config, health, presenter, stats, scoring });
@@ -323,7 +323,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
-			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms | 动态评分 ${config.scoring.enabled ? `on(min${config.scoring.minSamples},win${config.scoring.window})` : "off"}`);
+			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			lines.push(`评分: ${config.scoring.enabled ? "on" : "off"} | minSamples=${config.scoring.minSamples} window=${config.scoring.window} warmup=${config.scoring.warmup} | 成功率×${config.scoring.successRateWeight} − min(首字秒×${config.scoring.ttftWeight}, ${config.scoring.ttftPenaltyCap}) − 失败率×${config.scoring.failurePenalty}`);
 			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
 			for (const id of chainIds) {
 				lines.push(`  pi-chains/${id}: ${config.chains[id].join(" → ")}`);
