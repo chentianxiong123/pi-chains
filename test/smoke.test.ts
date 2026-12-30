@@ -112,14 +112,15 @@ describe("pi-chains 注册表面", () => {
 		}
 	});
 
-	test("route：冷启动按链顺序；retry 避开 failed 模型", () => {
+	test("route：cache-first 默认策略——冷启动链顺序，previous 健康粘住，retry 避开 failed", () => {
 		const { api, log } = createApiStub();
 		factory(api);
 		const vm = log.virtualModels[0];
 		const ctx = makeCtx(undefined);
 		const baseReq = { thinkingLevel: "off", messages: [] };
 		expect(vm.route({ ...baseReq, reason: "user" }, ctx).model).toEqual(m1);
-		expect(vm.route({ ...baseReq, reason: "continuation", previous: { model: m2 } }, ctx).model).toEqual(m1);
+		// cache-first：previous 健康 → 粘住 m2（保缓存）
+		expect(vm.route({ ...baseReq, reason: "continuation", previous: { model: m2 } }, ctx).model).toEqual(m2);
 		expect(vm.route({ ...baseReq, reason: "retry", failed: { model: m1 } }, ctx).model).toEqual(m2);
 	});
 });

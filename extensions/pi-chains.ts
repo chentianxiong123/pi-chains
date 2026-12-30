@@ -7,7 +7,7 @@ import type {
 	TranscriptContext,
 } from "@earendil-works/pi-ai";
 import * as piAiRuntime from "@earendil-works/pi-ai";
-import { loadConfig } from "../lib/config.js";
+import { loadConfig, SCORING_STRATEGIES } from "../lib/config.js";
 import { createPresenter } from "../lib/present.js";
 import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
 import { createGlobalState } from "../lib/state.js";
@@ -380,6 +380,8 @@ export default function (pi: ExtensionAPI) {
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
 			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | retry.scope=${config.retry.scope} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			const preset = SCORING_STRATEGIES[config.scoring.strategy];
+			lines.push(`策略: ${config.scoring.strategy}（${preset.label}）— ${preset.description}`);
 			lines.push(`评分: ${config.scoring.enabled ? "on" : "off"} | minSamples=${config.scoring.minSamples} window=${config.scoring.window} warmup=${config.scoring.warmup} | 成功率×${config.scoring.successRateWeight} − min(首字秒×${config.scoring.ttftWeight}, ${config.scoring.ttftPenaltyCap}) − 失败率×${config.scoring.failurePenalty}`);
 			lines.push(`全局降级: ${config.degrade.enabled ? "on" : "off"} | 窗口 ${Math.round(config.degrade.windowMs / 1000)}s 样本≥${config.degrade.minSamples} 失败率≥${config.degrade.failureRate} 或 连续失败≥${config.degrade.consecutiveFailures} → 冷却 ${Math.round(config.degrade.cooldownMs / 1000)}s | 共享=${config.degrade.persist ? (state.filePath ?? "on") : "off(仅进程内)"}`);
 			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（retry.scope=all 时重试对所有模型生效）");

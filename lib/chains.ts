@@ -8,8 +8,11 @@ import type { ScoreBoard } from "./score.js";
 //    thinking 档位不硬过滤：pi 官方会把虚拟模型的 thinkingLevel clamp 到物理模型能力（不误杀非 reasoning 模型）
 // 2. 重试（built-in reason=retry）优先排除 failed 模型
 // 3. 健康：跳过冷却中的候选（全冷却则仍从可用池里选，避免死锁）
-// 4. 动态评分：样本不足的候选先按链顺序预热采样；样本够了按分数选最快/最稳者
-//    （虚拟模型是为了速度选路，不为了缓存锁死模型）
+// 4. 策略预设（scoring.strategy）：
+//    cache-first: previous 健康就粘住保缓存，否则动态评分
+//    fastest/balanced/reliable: 不粘缓存，按可配权重动态评分
+//    chain: 严格链顺序（仅冷却/能力跳过）
+//    动态评分：样本不足按 warmup 采样；样本够了按公式选分数最高者
 // ============================================================================
 
 export interface RouteModel {
@@ -69,6 +72,15 @@ export function pickRouteModel<T extends RouteModel>(
 	const candidates = healthy.length > 0 ? healthy : pool;
 
 	if (scoring) {
+		if (scoring.strategy === "chain") return candidates[0];
+
+		// cache-first：上一成功模型健康且仍在候选池 → 粘住（保 prompt cache）
+		if (scoring.strategy === "cache-first" && request.previous?.model) {
+			const prevKey = keyOf(request.previous.model);
+			const prev = candidates.find((m) => keyOf(m) === prevKey);
+			if (prev && health.isHealthy(prevKey)) return prev;
+		}
+
 		// 预热策略可配：least-samples / chain / off
 		const insufficient = candidates.filter((m) => !scoring.hasEnoughSamples(keyOf(m)));
 		if (scoring.warmup !== "off" && insufficient.length > 0) {

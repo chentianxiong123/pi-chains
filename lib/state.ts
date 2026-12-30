@@ -389,6 +389,7 @@ export function createGlobalState(config: ResilienceConfig): GlobalState {
 	}
 
 	const scoring: ScoreBoard = {
+		strategy: scoringConfig.strategy,
 		minSamples: scoringConfig.minSamples,
 		window: scoringConfig.window,
 		warmup: scoringConfig.warmup,

@@ -33,6 +33,7 @@ describe("配置：默认值与校验（归一最新）", () => {
 		expect(cfg.ttft.firstTokenTimeoutMs).toBe(20_000);
 		expect(cfg.cooling.cooldownMs).toBe(120_000);
 		expect(cfg.scoring).toMatchObject({
+			strategy: "cache-first",
 			enabled: true,
 			minSamples: 3,
 			window: 20,
@@ -86,6 +87,25 @@ describe("配置：默认值与校验（归一最新）", () => {
 		expect(cfg.degrade.consecutiveFailures).toBe(3);
 		expect(cfg.ttft.firstTokenTimeoutMs).toBe(20_000);
 		expect(cfg.cooling.cooldownMs).toBe(120_000);
+	});
+
+	test("策略预设：fastest/reliable 各自带默认权重，显式字段可覆盖", () => {
+		useConfig({ scoring: { strategy: "fastest" } });
+		const fast = loadConfig();
+		expect(fast.scoring.strategy).toBe("fastest");
+		expect(fast.scoring.successRateWeight).toBe(30);
+		expect(fast.scoring.ttftWeight).toBe(30);
+		expect(fast.scoring.minSamples).toBe(2);
+
+		useConfig({ scoring: { strategy: "reliable", failurePenalty: 123 } });
+		const rel = loadConfig();
+		expect(rel.scoring.strategy).toBe("reliable");
+		expect(rel.scoring.successRateWeight).toBe(150);
+		expect(rel.scoring.failurePenalty).toBe(123); // 显式覆盖预设
+
+		useConfig({ scoring: { strategy: "bogus" } });
+		const bad = loadConfig();
+		expect(bad.scoring.strategy).toBe("cache-first");
 	});
 
 	test("损坏 JSON 回落全默认", () => {

@@ -8,6 +8,42 @@ import { homedir } from "node:os";
 // 纯配置，无运行时状态。
 // ============================================================================
 
+export type ScoringStrategy = "cache-first" | "fastest" | "balanced" | "reliable" | "chain";
+
+type ScoringWeights = Pick<
+	ResilienceConfig["scoring"],
+	"enabled" | "minSamples" | "window" | "warmup" | "successRateWeight" | "ttftWeight" | "ttftPenaltyCap" | "failurePenalty"
+>;
+
+/** 开箱即用的评分/选路策略预设（scoring.strategy 选择；显式配置的字段可覆盖预设值） */
+export const SCORING_STRATEGIES: Record<ScoringStrategy, { label: string; description: string; scoring: ScoringWeights }> = {
+	"cache-first": {
+		label: "缓存优先",
+		description: "previous 上一成功模型健康就粘住（保 prompt cache）；不可用/重试失败才走动态评分选最快",
+		scoring: { enabled: true, minSamples: 3, window: 20, warmup: "least-samples", successRateWeight: 100, ttftWeight: 10, ttftPenaltyCap: 50, failurePenalty: 0 },
+	},
+	fastest: {
+		label: "纯速度",
+		description: "不粘缓存，动态评分重首字速度（TTFT 权重高、上限大），失败有惩罚",
+		scoring: { enabled: true, minSamples: 2, window: 15, warmup: "least-samples", successRateWeight: 30, ttftWeight: 30, ttftPenaltyCap: 100, failurePenalty: 30 },
+	},
+	balanced: {
+		label: "均衡",
+		description: "不粘缓存，成功率+首字速度均衡动态评分",
+		scoring: { enabled: true, minSamples: 3, window: 20, warmup: "least-samples", successRateWeight: 100, ttftWeight: 10, ttftPenaltyCap: 50, failurePenalty: 0 },
+	},
+	reliable: {
+		label: "稳定优先",
+		description: "不粘缓存，重成功率/失败惩罚、轻速度，样本门槛更高更保守",
+		scoring: { enabled: true, minSamples: 5, window: 30, warmup: "least-samples", successRateWeight: 150, ttftWeight: 5, ttftPenaltyCap: 30, failurePenalty: 100 },
+	},
+	chain: {
+		label: "严格链顺序",
+		description: "完全按用户配置的链顺序（仅跳过冷却/能力不符候选），不做动态评分",
+		scoring: { enabled: true, minSamples: 3, window: 20, warmup: "off", successRateWeight: 100, ttftWeight: 10, ttftPenaltyCap: 50, failurePenalty: 0 },
+	},
+};
+
 export interface ResilienceConfig {
 	enabled: boolean;
 	showStatus: boolean;
@@ -59,6 +95,8 @@ export interface ResilienceConfig {
 	};
 	/** 虚拟模型链动态评分（只影响虚拟模型 route 选谁；物理模型直选不用；所有参数可配） */
 	scoring: {
+		/** 选路/评分策略预设：cache-first | fastest | balanced | reliable | chain */
+		strategy: ScoringStrategy;
 		enabled: boolean;
 		/** 候选样本达到这个数才参与按分数排序；不足时按预热策略采样 */
 		minSamples: number;
@@ -112,6 +150,7 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 		cooldownMs: 120_000,
 	},
 	scoring: {
+		strategy: "cache-first",
 		enabled: true,
 		minSamples: 3,
 		window: 20,
@@ -147,7 +186,17 @@ export function loadConfig(): ResilienceConfig {
 	} catch {
 		// 损坏则用默认
 	}
-	const cfg = deep(structuredClone(DEFAULT_CONFIG), raw);
+	// 先解析 strategy，应用对应预设作为 scoring 基线；用户显式字段再覆盖预设
+	const rawObj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, any> : undefined;
+	const rawStrategy = rawObj?.scoring?.strategy;
+	const strategy: ScoringStrategy =
+		typeof rawStrategy === "string" && rawStrategy in SCORING_STRATEGIES
+			? (rawStrategy as ScoringStrategy)
+			: DEFAULT_CONFIG.scoring.strategy;
+	const presetBase = deep(structuredClone(DEFAULT_CONFIG), {
+		scoring: { ...SCORING_STRATEGIES[strategy].scoring, strategy },
+	});
+	const cfg = deep(presetBase, raw);
 	// 防御：字段类型不对就回落默认值
 	if (!Number.isFinite(cfg.retry.maxAttempts) || cfg.retry.maxAttempts < 1) cfg.retry.maxAttempts = DEFAULT_CONFIG.retry.maxAttempts;
 	if (!Number.isFinite(cfg.ttft.firstTokenTimeoutMs) || cfg.ttft.firstTokenTimeoutMs < 0) cfg.ttft.firstTokenTimeoutMs = DEFAULT_CONFIG.ttft.firstTokenTimeoutMs;
@@ -164,6 +213,7 @@ export function loadConfig(): ResilienceConfig {
 	if (!cfg.chains || typeof cfg.chains !== "object" || Array.isArray(cfg.chains)) cfg.chains = {};
 	if (!Number.isFinite(cfg.scoring.minSamples) || cfg.scoring.minSamples < 1) cfg.scoring.minSamples = DEFAULT_CONFIG.scoring.minSamples;
 	if (!Number.isFinite(cfg.scoring.window) || cfg.scoring.window < cfg.scoring.minSamples) cfg.scoring.window = DEFAULT_CONFIG.scoring.window;
+	if (!(cfg.scoring.strategy in SCORING_STRATEGIES)) cfg.scoring.strategy = DEFAULT_CONFIG.scoring.strategy;
 	if (!["least-samples", "chain", "off"].includes(cfg.scoring.warmup)) cfg.scoring.warmup = DEFAULT_CONFIG.scoring.warmup;
 	if (!Number.isFinite(cfg.degrade.windowMs) || cfg.degrade.windowMs < 0) cfg.degrade.windowMs = DEFAULT_CONFIG.degrade.windowMs;
 	if (!Number.isFinite(cfg.degrade.minSamples) || cfg.degrade.minSamples < 1) cfg.degrade.minSamples = DEFAULT_CONFIG.degrade.minSamples;

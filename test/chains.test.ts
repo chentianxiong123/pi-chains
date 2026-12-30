@@ -97,3 +97,42 @@ describe("虚拟模型选路：动态评分 + 能力硬过滤", () => {
 		void scoring;
 	});
 });
+describe("算法策略预设（scoring.strategy）", () => {
+	const pair = [A, B];
+
+	test("cache-first：previous 健康就粘住，即使其它模型分数更高", () => {
+		const health = createHealth(60_000);
+		const scoring = createScoreBoard({ strategy: "cache-first", minSamples: 2, window: 10 });
+		scoring.recordSuccess("cpa/a", 300);
+		scoring.recordSuccess("cpa/a", 300);
+		scoring.recordSuccess("cpa/b", 3000);
+		scoring.recordSuccess("cpa/b", 3000);
+		expect(keyOf(pickRouteModel({ reason: "continuation", previous: { model: B } }, pair, health, scoring))).toBe("cpa/b");
+		health.markCooling(B);
+		expect(keyOf(pickRouteModel({ reason: "continuation", previous: { model: B } }, pair, health, scoring))).toBe("cpa/a");
+	});
+
+	test("balanced/fastest：不粘 previous，按分数选（B慢于A时选A）", () => {
+		for (const strategy of ["balanced", "fastest"] as const) {
+			const health = createHealth(60_000);
+			const scoring = createScoreBoard({ strategy, minSamples: 2, window: 10 });
+			scoring.recordSuccess("cpa/a", 300);
+			scoring.recordSuccess("cpa/a", 300);
+			scoring.recordSuccess("cpa/b", 3000);
+			scoring.recordSuccess("cpa/b", 3000);
+			expect(keyOf(pickRouteModel({ reason: "continuation", previous: { model: B } }, pair, health, scoring))).toBe("cpa/a");
+		}
+	});
+
+	test("chain：严格按链顺序（不评分、不粘 previous，只跳过冷却/能力不符）", () => {
+		const health = createHealth(60_000);
+		const scoring = createScoreBoard({ strategy: "chain", minSamples: 2, window: 10 });
+		scoring.recordSuccess("cpa/a", 5000);
+		scoring.recordSuccess("cpa/a", 5000);
+		scoring.recordSuccess("cpa/b", 100);
+		scoring.recordSuccess("cpa/b", 100);
+		expect(keyOf(pickRouteModel({ reason: "continuation", previous: { model: B } }, pair, health, scoring))).toBe("cpa/a");
+		health.markCooling(A);
+		expect(keyOf(pickRouteModel({ reason: "user" }, pair, health, scoring))).toBe("cpa/b");
+	});
+});

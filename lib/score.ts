@@ -7,6 +7,8 @@
 // 样本不足 minSamples 时按 warmup 策略采样。被动统计，不主动探测。
 // ============================================================================
 
+import type { ScoringStrategy } from "./config.js";
+
 export interface ScoreSample {
 	ok: boolean;
 	ttftMs?: number;
@@ -21,6 +23,7 @@ export interface ScoreSummary {
 }
 
 export interface ScoringOptions {
+	strategy?: ScoringStrategy;
 	minSamples?: number;
 	window?: number;
 	warmup?: "least-samples" | "chain" | "off";
@@ -31,6 +34,7 @@ export interface ScoringOptions {
 }
 
 export interface ScoreBoard {
+	readonly strategy: ScoringStrategy;
 	readonly minSamples: number;
 	readonly window: number;
 	readonly warmup: "least-samples" | "chain" | "off";
@@ -44,6 +48,7 @@ export interface ScoreBoard {
 }
 
 export function createScoreBoard(options?: ScoringOptions): ScoreBoard {
+	const strategy = options?.strategy ?? "balanced";
 	const minSamples = Math.max(1, Math.floor(options?.minSamples ?? 3));
 	const windowSize = Math.max(minSamples, Math.floor(options?.window ?? 20));
 	const warmup = options?.warmup ?? "least-samples";
@@ -68,6 +73,7 @@ export function createScoreBoard(options?: ScoringOptions): ScoreBoard {
 	}
 
 	const board: ScoreBoard = {
+		strategy,
 		minSamples,
 		window: windowSize,
 		warmup,
