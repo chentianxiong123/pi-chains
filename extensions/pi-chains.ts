@@ -493,6 +493,17 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (raw === "reset") {
+				let confirmed = true;
+				if (typeof ctx.ui?.confirm === "function") {
+					confirmed = await ctx.ui.confirm(
+						"清空 pi-chains 全局状态？",
+						"将清除所有模型冷却/降级与评分样本（跨进程共享状态）",
+					);
+				}
+				if (!confirmed) {
+					ctx.ui?.notify?.("pi-chains: 已取消 reset", "info");
+					return;
+				}
 				state.resetAll();
 				presenter.update(ctx, { items: [] });
 				ctx.ui.notify("pi-chains: 已清除全局模型冷却/降级与评分样本", "info");
