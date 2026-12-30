@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type {
 	Api,
@@ -7,7 +8,7 @@ import type {
 	TranscriptContext,
 } from "@earendil-works/pi-ai";
 import * as piAiRuntime from "@earendil-works/pi-ai";
-import { loadConfig, SCORING_STRATEGIES } from "../lib/config.js";
+import { loadConfig, SCORING_STRATEGIES, configFilePath } from "../lib/config.js";
 import { createPresenter } from "../lib/present.js";
 import { createExecutor, type ModelRef, type SessionStats } from "../lib/executor.js";
 import { createGlobalState } from "../lib/state.js";
@@ -386,11 +387,111 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_fork", () => { presenter.dispose(); });
 	pi.on("session_before_compact", () => { presenter.dispose(); });
 
+	// ---- /pi-chains 交互命令：order（调优先级）/ strategy（切策略） ----
+	function persistConfigPatch(apply: (raw: any) => void): boolean {
+		const path = configFilePath();
+		let raw: any = {};
+		try {
+			if (existsSync(path)) raw = JSON.parse(readFileSync(path, "utf8"));
+		} catch {
+			raw = {};
+		}
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) raw = {};
+		apply(raw);
+		try {
+			writeFileSync(path, JSON.stringify(raw, null, 2) + "\n", "utf8");
+			return true;
+		} catch (e) {
+			debug(`save config failed: ${e instanceof Error ? e.message : String(e)}`);
+			return false;
+		}
+	}
+
+	async function reorderChainInteractive(ctx: any): Promise<void> {
+		const ui = ctx?.ui;
+		if (!ui || typeof ui.select !== "function") {
+			ctx?.ui?.notify?.("pi-chains order 需要交互式 UI", "warning");
+			return;
+		}
+		const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
+		if (chainIds.length === 0) {
+			ui.notify("pi-chains: 还没有配置虚拟链（chains）", "warning");
+			return;
+		}
+		let chainId = chainIds[0];
+		if (chainIds.length > 1) {
+			const picked = await ui.select("选择要调整优先级的虚拟链", chainIds);
+			if (!picked) return;
+			chainId = picked;
+		}
+		const specs = config.chains[chainId];
+		for (;;) {
+			const choice = await ui.select(
+				`pi-chains/${chainId} 调整优先级（当前: ${specs.join(" → ")}）`,
+				[...specs, "完成/退出"],
+			);
+			if (!choice || choice === "完成/退出") break;
+			const idx = specs.indexOf(choice);
+			if (idx < 0) continue;
+			const action = await ui.select(`对 ${choice} 操作`, ["置顶", "上移一位", "下移一位", "取消"]);
+			if (!action || action === "取消") continue;
+			if (action === "置顶" && idx > 0) {
+				specs.splice(idx, 1);
+				specs.unshift(choice);
+			} else if (action === "上移一位" && idx > 0) {
+				[specs[idx - 1], specs[idx]] = [specs[idx], specs[idx - 1]];
+			} else if (action === "下移一位" && idx < specs.length - 1) {
+				[specs[idx + 1], specs[idx]] = [specs[idx], specs[idx + 1]];
+			}
+			const saved = persistConfigPatch((rawCfg) => {
+				rawCfg.chains = rawCfg.chains && typeof rawCfg.chains === "object" && !Array.isArray(rawCfg.chains) ? rawCfg.chains : {};
+				rawCfg.chains[chainId] = [...specs];
+			});
+			presenter.setSelection(ctx.model);
+			ui.notify(`pi-chains/${chainId} 新顺序: ${specs.join(" → ")}${saved ? "（已保存）" : "（保存失败，仅当前运行生效）"}`, "info");
+		}
+	}
+
+	async function strategyInteractive(ctx: any): Promise<void> {
+		const ui = ctx?.ui;
+		if (!ui || typeof ui.select !== "function") {
+			ctx?.ui?.notify?.("pi-chains strategy 需要交互式 UI", "warning");
+			return;
+		}
+		const names = Object.keys(SCORING_STRATEGIES) as (keyof typeof SCORING_STRATEGIES)[];
+		const options = names.map((name) => `${name} — ${SCORING_STRATEGIES[name].label}：${SCORING_STRATEGIES[name].description}`);
+		const choice = await ui.select(`选择评分/选路策略（当前: ${config.scoring.strategy}）`, options);
+		if (!choice) return;
+		const name = names.find((n) => choice === n || choice.startsWith(`${n} —`) || choice.startsWith(`${n} `));
+		if (!name) return;
+		const preset = SCORING_STRATEGIES[name];
+		const saved = persistConfigPatch((rawCfg) => {
+			rawCfg.scoring = {
+				...(rawCfg.scoring && typeof rawCfg.scoring === "object" && !Array.isArray(rawCfg.scoring) ? rawCfg.scoring : {}),
+				strategy: name,
+				...preset.scoring,
+			};
+		});
+		ui.notify(
+			`已选择策略 ${name}（${preset.label}）${saved ? "并写入配置" : "（写入配置失败）"}；请 /reload 使策略权重生效（当前运行仍是 ${config.scoring.strategy}）`,
+			"info",
+		);
+	}
+
 	// ---- /pi-chains 命令 ----
 	pi.registerCommand("pi-chains", {
-		description: "Show pi-chains chains, cooling states & session stats（/pi-chains reset 清冷却）",
+		description: "Show pi-chains status（/pi-chains order 调优先级 | /pi-chains strategy 切策略 | /pi-chains reset 清冷却）",
 		handler: async (args, ctx) => {
 			const raw = String(args ?? "").trim();
+			const cmd = raw.toLowerCase();
+			if (cmd === "order" || cmd === "priority") {
+				await reorderChainInteractive(ctx);
+				return;
+			}
+			if (cmd === "strategy") {
+				await strategyInteractive(ctx);
+				return;
+			}
 			if (raw === "reset") {
 				state.resetAll();
 				presenter.update(ctx, { items: [] });
@@ -399,7 +500,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
-			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | retry.scope=${config.retry.scope} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | retry.scope=${config.retry.scope} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms | 底部UI: status=${config.showStatus ? "on" : "off"} widget=${config.showWidget ? "on" : "off"}`);
 			const preset = SCORING_STRATEGIES[config.scoring.strategy];
 			lines.push(`策略: ${config.scoring.strategy}（${preset.label}）— ${preset.description}`);
 			lines.push(`评分: ${config.scoring.enabled ? "on" : "off"} | minSamples=${config.scoring.minSamples} window=${config.scoring.window} warmup=${config.scoring.warmup} | 成功率×${config.scoring.successRateWeight} − min(首字秒×${config.scoring.ttftWeight}, ${config.scoring.ttftPenaltyCap}) − 失败率×${config.scoring.failurePenalty}`);

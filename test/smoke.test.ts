@@ -12,6 +12,7 @@ interface RegistrationLog {
 	events: string[];
 	handlers: Map<string, ((...args: any[]) => any)[]>;
 	commands: string[];
+	commandHandlers: Map<string, any>;
 	virtualModels: any[];
 	providers: { name: string; config: any }[];
 	unregistered: string[];
@@ -22,6 +23,7 @@ function createApiStub(): { api: ExtensionAPI; log: RegistrationLog } {
 		events: [],
 		handlers: new Map(),
 		commands: [],
+		commandHandlers: new Map(),
 		virtualModels: [],
 		providers: [],
 		unregistered: [],
@@ -34,7 +36,10 @@ function createApiStub(): { api: ExtensionAPI; log: RegistrationLog } {
 			log.handlers.set(event, list);
 			return () => {};
 		}) as unknown as ExtensionAPI["on"],
-		registerCommand: ((name: string) => { log.commands.push(name); }) as unknown as ExtensionAPI["registerCommand"],
+		registerCommand: ((name: string, options?: any) => {
+			log.commands.push(name);
+			if (options?.handler) log.commandHandlers.set(name, options.handler);
+		}) as unknown as ExtensionAPI["registerCommand"],
 		registerVirtualModel: ((vm: any) => { log.virtualModels.push(vm); }) as unknown as ExtensionAPI["registerVirtualModel"],
 		registerProvider: ((nameOrProvider: any, config?: any) => {
 			if (typeof nameOrProvider === "string") log.providers.push({ name: nameOrProvider, config });
@@ -77,6 +82,7 @@ async function fire(log: RegistrationLog, event: string, payload: any, ctx: any)
 let cfgFile: string;
 let cfgAllFile: string;
 let cfgCompactionFile: string;
+let cfgEditableFile: string;
 
 beforeAll(() => {
 	cfgFile = join(tmpdir(), `pi-chains-smoke-${process.pid}.json`);
@@ -99,6 +105,12 @@ beforeAll(() => {
 		compaction: { enabled: true, models: ["fake/m2"], fallbackToChain: true },
 		degrade: { persist: false },
 	}));
+	cfgEditableFile = join(tmpdir(), `pi-chains-smoke-edit-${process.pid}.json`);
+	writeFileSync(cfgEditableFile, JSON.stringify({
+		enabled: true,
+		chains: { auto: ["fake/m1", "fake/m2"] },
+		degrade: { persist: false },
+	}));
 	process.env.PI_CHAINS_CONFIG = cfgFile;
 });
 
@@ -107,6 +119,7 @@ afterAll(() => {
 	rmSync(cfgFile, { force: true });
 	rmSync(cfgAllFile, { force: true });
 	rmSync(cfgCompactionFile, { force: true });
+	rmSync(cfgEditableFile, { force: true });
 });
 
 describe("pi-chains 注册表面", () => {
@@ -201,5 +214,69 @@ describe("实验性：专用压缩模型", () => {
 		const vm = log.virtualModels[0];
 		const ctx = makeCtx(undefined);
 		expect(vm.route({ thinkingLevel: "off", messages: [], reason: "direct" }, ctx).model).toEqual(m1);
+	});
+});
+describe("交互命令：order / strategy", () => {
+	test("/pi-chains order：用 select 弹窗调优先级并写回配置", async () => {
+		const { api, log } = createApiStub();
+		process.env.PI_CHAINS_CONFIG = cfgEditableFile;
+		try {
+			factory(api);
+			const handler = log.commandHandlers.get("pi-chains");
+			expect(typeof handler).toBe("function");
+			let selectStep = 0;
+			const notices: string[] = [];
+			const ctx: any = {
+				hasUI: true,
+				model: { provider: "pi-chains", id: "auto", api: "pi-virtual" },
+				ui: {
+					select: async () => {
+						selectStep++;
+						if (selectStep === 1) return "fake/m2"; // 选择要调整的模型
+						if (selectStep === 2) return "置顶";    // 操作
+						return "完成/退出";
+					},
+					notify: (m: string) => notices.push(m),
+					setStatus() {}, setWidget() {}, setWorkingMessage() {},
+				},
+			};
+			await handler("order", ctx);
+			const raw = JSON.parse(require("node:fs").readFileSync(cfgEditableFile, "utf8"));
+			expect(raw.chains.auto).toEqual(["fake/m2", "fake/m1"]);
+			expect(notices.some((n) => n.includes("fake/m2 → fake/m1"))).toBe(true);
+		} finally {
+			process.env.PI_CHAINS_CONFIG = cfgFile;
+		}
+	});
+
+	test("/pi-chains strategy：选择 fastest 预设写回配置权重", async () => {
+		writeFileSync(cfgEditableFile, JSON.stringify({
+			enabled: true,
+			chains: { auto: ["fake/m1", "fake/m2"] },
+			scoring: { strategy: "cache-first" },
+			degrade: { persist: false },
+		}));
+		const { api, log } = createApiStub();
+		process.env.PI_CHAINS_CONFIG = cfgEditableFile;
+		try {
+			factory(api);
+			const handler = log.commandHandlers.get("pi-chains");
+			const notices: string[] = [];
+			const ctx: any = {
+				hasUI: true,
+				ui: {
+					select: async (_title: string, options: string[]) => options.find((o) => o.startsWith("fastest —")),
+					notify: (m: string) => notices.push(m),
+					setStatus() {}, setWidget() {}, setWorkingMessage() {},
+				},
+			};
+			await handler("strategy", ctx);
+			const raw = JSON.parse(require("node:fs").readFileSync(cfgEditableFile, "utf8"));
+			expect(raw.scoring.strategy).toBe("fastest");
+			expect(raw.scoring.successRateWeight).toBe(30);
+			expect(notices.some((n) => n.includes("fastest"))).toBe(true);
+		} finally {
+			process.env.PI_CHAINS_CONFIG = cfgFile;
+		}
 	});
 });

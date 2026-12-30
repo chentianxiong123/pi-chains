@@ -23,6 +23,7 @@ function makeCtx(hasUI = true, mode = "tui") {
 
 const config: ResilienceConfig = {
 	...DEFAULT_CONFIG,
+	showWidget: true,
 	chains: { auto: ["cpa/a", "cpa/b"] },
 };
 
@@ -113,5 +114,17 @@ describe("presenter：物理模型直选不显示常驻 UI", () => {
 		p.setSelection({ provider: "cpa", id: "sensenova-6.9-flash" });
 		expect(statuses.at(-1)?.[1]).toBeUndefined();
 		expect(widgets.at(-1)?.[1]).toBeUndefined();
+	});
+});
+describe("presenter：showWidget 默认关闭（底部 UI 降级）", () => {
+	test("showWidget=false 时不调用 setWidget，只保留 status 行", () => {
+		const health = createHealth(60_000);
+		const p = createPresenter({ ...config, showWidget: false }, health);
+		const { ctx, statuses, widgets } = makeCtx();
+		p.attach(ctx);
+		expect(statuses.at(-1)?.[1]).toContain("pi-chains/auto");
+		expect(widgets.length).toBe(0);
+		p.update(ctx, { chainId: "auto", items: [{ label: "cpa/a", state: "retrying", attempts: 1, max: 3 }] });
+		expect(widgets.length).toBe(0);
 	});
 });

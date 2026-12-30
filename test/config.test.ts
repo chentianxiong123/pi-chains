@@ -26,6 +26,7 @@ describe("配置：默认值与校验（归一最新）", () => {
 	test("默认值：retry.scope=virtual，scoring/degrade 全字段存在", () => {
 		useConfig();
 		const cfg = loadConfig();
+		expect(cfg.showWidget).toBe(false);
 		expect(cfg.retry.scope).toBe("virtual");
 		expect(cfg.retry.maxAttempts).toBe(3);
 		expect(cfg.retry.retryStatus).toEqual([]);

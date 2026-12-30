@@ -82,6 +82,7 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 	}
 
 	function widgetLines(): string[] | undefined {
+		if (!config.showWidget) return undefined;
 		if (items.length === 0) return undefined;
 		if (!chainId && !showsRetryDetail()) return undefined;
 		const lines = [chainId ? `pi-chains/${chainId} 回退链` : "pi-chains 单模型重试"];
@@ -115,9 +116,11 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 			const status = statusLine();
 			if (status) target.ui.setStatus("pi-chains", status);
 			else target.ui.setStatus("pi-chains", undefined);
-			const widget = widgetLines();
-			if (widget) target.ui.setWidget("pi-chains", widget, { placement: "aboveEditor" });
-			else target.ui.setWidget("pi-chains", undefined);
+			if (config.showWidget) {
+				const widget = widgetLines();
+				if (widget) target.ui.setWidget("pi-chains", widget, { placement: "aboveEditor" });
+				else target.ui.setWidget("pi-chains", undefined);
+			}
 		} catch {
 			ctxRef = undefined;
 		}
@@ -190,7 +193,9 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 			const target = ctxRef;
 			ctxRef = undefined;
 			if (target && isUi(target)) {
-				try { target.ui.setWidget("pi-chains", undefined); } catch { /* ignore */ }
+				if (config.showWidget) {
+					try { target.ui.setWidget("pi-chains", undefined); } catch { /* ignore */ }
+				}
 				try { target.ui.setStatus("pi-chains", undefined); } catch { /* ignore */ }
 				try { target.ui.setWorkingMessage?.(); } catch { /* ignore */ }
 			}

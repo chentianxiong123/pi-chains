@@ -135,7 +135,7 @@
 
 ## 7. 测试覆盖（全部假测）
 
-`bun test test/`：**107 pass / 0 fail**。全局状态相关（`test/state.test.ts`）：
+`bun test test/`：**110 pass / 0 fail**。全局状态相关（`test/state.test.ts`）：
 - 同进程两个 `state` 实例共享同一文件：一边降级另一边立即看到
 - 失败率规则：1/3 失败不降级、2/4（0.5）降级
 - 连续失败规则：失败率低但连续失败达阈值也降级

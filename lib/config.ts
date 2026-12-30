@@ -47,6 +47,8 @@ export const SCORING_STRATEGIES: Record<ScoringStrategy, { label: string; descri
 export interface ResilienceConfig {
 	enabled: boolean;
 	showStatus: boolean;
+	/** 是否显示常驻链 widget（底部面板会占高度；默认 false 只留一行 status，详情看 /pi-chains） */
+	showWidget: boolean;
 	/** 命名回退链：链 id -> ["provider/model", ...]；每条链注册成虚拟模型 pi-chains/<id> */
 	chains: Record<string, string[]>;
 	retry: {
@@ -131,6 +133,7 @@ export interface ResilienceConfig {
 export const DEFAULT_CONFIG: ResilienceConfig = {
 	enabled: true,
 	showStatus: true,
+	showWidget: false,
 	chains: {},
 	retry: {
 		scope: "virtual",
@@ -177,6 +180,10 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 
 function configPath(): string {
 	return process.env.PI_CHAINS_CONFIG ?? join(homedir(), ".pi", "pi-chains.json");
+}
+
+export function configFilePath(): string {
+	return configPath();
 }
 
 function deep<T>(base: T, patch: unknown): T {
