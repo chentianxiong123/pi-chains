@@ -93,6 +93,14 @@ export interface ResilienceConfig {
 		/** 降级/冷却时长毫秒 */
 		cooldownMs: number;
 	};
+	/** 实验性：专用压缩模型（仅 route(request.reason==="direct") 尝试；物理模型直选不用） */
+	compaction: {
+		enabled: boolean;
+		/** 专用压缩候选 ["provider/model", ...]；空=不启用 */
+		models: string[];
+		/** 压缩候选不可用/不满足能力时是否回落普通虚拟链（默认 true） */
+		fallbackToChain: boolean;
+	};
 	/** 虚拟模型链动态评分（只影响虚拟模型 route 选谁；物理模型直选不用；所有参数可配） */
 	scoring: {
 		/** 选路/评分策略预设：cache-first | fastest | balanced | reliable | chain */
@@ -138,6 +146,11 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 	},
 	cooling: {
 		cooldownMs: 120_000,
+	},
+	compaction: {
+		enabled: false,
+		models: [],
+		fallbackToChain: true,
 	},
 	degrade: {
 		enabled: true,
@@ -221,6 +234,9 @@ export function loadConfig(): ResilienceConfig {
 	if (!Number.isFinite(cfg.degrade.consecutiveFailures) || cfg.degrade.consecutiveFailures < 1) cfg.degrade.consecutiveFailures = DEFAULT_CONFIG.degrade.consecutiveFailures;
 	if (!Number.isFinite(cfg.degrade.cooldownMs) || cfg.degrade.cooldownMs < 0) cfg.degrade.cooldownMs = DEFAULT_CONFIG.degrade.cooldownMs;
 	if (typeof cfg.degrade.statePath !== "string") cfg.degrade.statePath = DEFAULT_CONFIG.degrade.statePath;
+	if (!Array.isArray(cfg.compaction.models)) cfg.compaction.models = [];
+	cfg.compaction.models = cfg.compaction.models.filter((m) => typeof m === "string" && m.trim().length > 0);
+	if (typeof cfg.compaction.fallbackToChain !== "boolean") cfg.compaction.fallbackToChain = DEFAULT_CONFIG.compaction.fallbackToChain;
 	for (const key of ["successRateWeight", "ttftWeight", "ttftPenaltyCap", "failurePenalty"] as const) {
 		if (!Number.isFinite(cfg.scoring[key]) || cfg.scoring[key] < 0) cfg.scoring[key] = DEFAULT_CONFIG.scoring[key];
 	}

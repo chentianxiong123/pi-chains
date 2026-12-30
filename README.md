@@ -48,6 +48,11 @@ pi install git:github.com/chentianxiong123/pi-chains
   },
   "ttft": { "firstTokenTimeoutMs": 20000 },
   "cooling": { "cooldownMs": 120000 },
+  "compaction": {
+    "enabled": false,
+    "models": [],
+    "fallbackToChain": true
+  },
   "degrade": {
     "enabled": true,
     "persist": true,
@@ -86,6 +91,9 @@ pi install git:github.com/chentianxiong123/pi-chains
 | `retry.fatalStatus` | `[]` | 额外致命 HTTP 状态码（最高优先级，覆盖可重试判断） |
 | `retry.retryKeywords` | `[]` | 额外可重试文本关键词 |
 | `retry.fatalKeywords` | `[]` | 额外致命文本关键词（优先级最高） |
+| `compaction.enabled` | `false` | 实验性：专用压缩模型（`route(reason="direct")` 时尝试专用候选） |
+| `compaction.models` | `[]` | 专用压缩候选 `["provider/model", ...]`；空=不启用；注意候选 contextWindow 要装得下待压缩会话 |
+| `compaction.fallbackToChain` | `true` | 压缩候选不可用/不满足条件时回落普通虚拟链；`false` 则明确报错 |
 | `degrade.enabled` | `true` | 是否启用全局失败降级（跨虚拟链/跨进程） |
 | `degrade.persist` | `true` | 状态写共享文件（跨 pi 进程/会话全局）；`false` 仅当前进程内存 |
 | `degrade.statePath` | `~/.pi/pi-chains-state.json` | 共享状态文件路径（`PI_CHAINS_STATE` 可覆盖） |
@@ -132,6 +140,16 @@ pi install git:github.com/chentianxiong123/pi-chains
 - `/pi-chains reset` 清空共享状态（所有进程可见）；`PI_CHAINS_STATE` 可指定状态文件路径
 - 物理模型直选完全不参与全局状态（pi 原生行为）
 
+### 实验性：专用压缩模型（`compaction`）
+
+> 默认关闭。官方 `route(request)` 的 `reason="direct"` 代表 agent loop 外请求（压缩摘要，也包含扩展直接调用 `streamSimple` 等）；因此这是**近似压缩识别**，开启后所有 `direct` 请求优先走 `compaction.models`。
+
+- `compaction.enabled=true` 且 `models` 非空时：`reason="direct"` 优先从 `compaction.models` 按能力/健康/评分策略选模型
+- 压缩候选失败/无可用/能力不符：`fallbackToChain=true` 回落普通虚拟链；`false` 直接报错
+- 压缩候选涉及 provider/API 也会纳入懒挂钩（重试/看门狗/全局状态同样生效）
+- 必须确认压缩候选 `contextWindow` 能容纳待压缩会话
+- 物理模型直选不适用（route 只对虚拟模型调用）
+
 ## 失败分类（简化版）
 
 优先级：**数字 HTTP 状态码 > 结构化 body `type` > 网络错误码 > 文本兜底**。
@@ -162,6 +180,6 @@ pi install git:github.com/chentianxiong123/pi-chains
 bun test test/
 ```
 
-覆盖：配置默认值/深合并/非法值回落（config.test）、策略预设（cache-first 粘 previous / balanced/fastest 不粘 / chain 严格顺序 / 预设权重与显式覆盖）、懒挂钩（虚拟模型包装链 provider、切物理卸载恢复、物理默认不挂、scope=all 显式全量）、分类器（含可配状态码/关键词规则）、冷却时间表、全局共享状态（文件持久化/跨实例/跨进程子进程/降级失败率与连续失败规则/成功清理/reset）、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（scope=virtual 时插件完全不拦截、由 pi 内置 retry 自己重试）、呈现层（物理选中清空 UI）、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理直选走内置 retry、物理直选 scope=virtual 时插件不重试、虚拟链全失败不触发内置 retry 双重跑）。
+覆盖：配置默认值/深合并/非法值回落（config.test）、实验性压缩模型（开/关 direct 选路、回落普通链）、策略预设（cache-first 粘 previous / balanced/fastest 不粘 / chain 严格顺序 / 预设权重与显式覆盖）、懒挂钩（虚拟模型包装链 provider、切物理卸载恢复、物理默认不挂、scope=all 显式全量）、分类器（含可配状态码/关键词规则）、冷却时间表、全局共享状态（文件持久化/跨实例/跨进程子进程/降级失败率与连续失败规则/成功清理/reset）、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（scope=virtual 时插件完全不拦截、由 pi 内置 retry 自己重试）、呈现层（物理选中清空 UI）、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理直选走内置 retry、物理直选 scope=virtual 时插件不重试、虚拟链全失败不触发内置 retry 双重跑）。
 
 > 设计文档：`docs/decoupling-retry-and-virtual-model.md`（重试与虚拟模型解耦最终方向）、`docs/global-shared-state-design.md`（跨进程全局模型健康状态设计）。

@@ -128,7 +128,24 @@ export default function (pi: ExtensionAPI) {
 				}
 				// 兜底确保钩子已挂（正常由 session_start/model_select 安装）
 				if (!installedSignature) installHooks(ctx, ctx.model);
-				const chosen = pickRouteModel(request, models, health, config.scoring.enabled ? scoring : undefined);
+				const scoringForRoute = config.scoring.enabled ? scoring : undefined;
+				let chosen: Model<Api> | undefined;
+				// 实验性：专用压缩模型（官方 route 的 direct 也包含扩展直接调用，不仅压缩摘要）
+				if (config.compaction.enabled && request.reason === "direct") {
+					const compactionModels = resolveModels(ctx, config.compaction.models);
+					if (compactionModels.length > 0) {
+						try {
+							chosen = pickRouteModel(request, compactionModels, health, scoringForRoute);
+							debug(`route pi-chains/${chainId} direct -> compaction ${keyOf(chosen)}`);
+						} catch (e) {
+							if (!config.compaction.fallbackToChain) throw e;
+							debug(`compaction route fallback to chain: ${e instanceof Error ? e.message : String(e)}`);
+						}
+					} else if (config.compaction.models.length > 0 && !config.compaction.fallbackToChain) {
+						throw new Error("pi-chains: 专用压缩模型不可用（检查 compaction.models 配置）");
+					}
+				}
+				if (!chosen) chosen = pickRouteModel(request, models, health, scoringForRoute);
 				debug(`route pi-chains/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
 				return { model: chosen, thinkingLevel: request.thinkingLevel };
 			},
@@ -313,6 +330,9 @@ export default function (pi: ExtensionAPI) {
 
 		if (virtualChain) {
 			for (const m of resolveModels(ctx, config.chains[virtualChain])) addModel(m);
+			if (config.compaction.enabled) {
+				for (const m of resolveModels(ctx, config.compaction.models)) addModel(m);
+			}
 		} else if (scopeAll) {
 			if (ctx?.model) addModel(ctx.model);
 			if (extraModel) addModel(extraModel);
@@ -384,6 +404,7 @@ export default function (pi: ExtensionAPI) {
 			lines.push(`策略: ${config.scoring.strategy}（${preset.label}）— ${preset.description}`);
 			lines.push(`评分: ${config.scoring.enabled ? "on" : "off"} | minSamples=${config.scoring.minSamples} window=${config.scoring.window} warmup=${config.scoring.warmup} | 成功率×${config.scoring.successRateWeight} − min(首字秒×${config.scoring.ttftWeight}, ${config.scoring.ttftPenaltyCap}) − 失败率×${config.scoring.failurePenalty}`);
 			lines.push(`全局降级: ${config.degrade.enabled ? "on" : "off"} | 窗口 ${Math.round(config.degrade.windowMs / 1000)}s 样本≥${config.degrade.minSamples} 失败率≥${config.degrade.failureRate} 或 连续失败≥${config.degrade.consecutiveFailures} → 冷却 ${Math.round(config.degrade.cooldownMs / 1000)}s | 共享=${config.degrade.persist ? (state.filePath ?? "on") : "off(仅进程内)"}`);
+			lines.push(`压缩模型(实验): ${config.compaction.enabled ? "on" : "off"} | 候选=${config.compaction.models.length ? config.compaction.models.join(" → ") : "(空)"} | 失败回落普通链=${config.compaction.fallbackToChain ? "是" : "否"}`);
 			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（retry.scope=all 时重试对所有模型生效）");
 			for (const id of chainIds) {
 				lines.push(`  pi-chains/${id}: ${config.chains[id].join(" → ")}`);

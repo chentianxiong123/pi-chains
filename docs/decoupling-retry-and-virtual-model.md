@@ -50,6 +50,7 @@
     thinking 档位不硬过滤（pi 会把虚拟 thinkingLevel clamp 到物理模型能力）。
   - **重试**：`reason === "retry"` 且带 `failed.model` → 尽量排除 failed 模型，从其它候选选。
   - **健康**：跳过 cooling 中的候选；全冷却时仍从可用候选里选（避免死锁）。
+  - **实验性压缩模型**（`compaction`，默认关）：`reason="direct"`（官方含压缩摘要与扩展直接调用）优先从 `compaction.models` 按能力/健康/评分选；失败/不可用按 `fallbackToChain` 回落普通链
   - **策略预设**（`scoring.strategy`）：`cache-first`（previous 健康就粘住保缓存，否则动态评分）/ `fastest` / `balanced` / `reliable` / `chain`（严格链顺序）；权重/窗口/预热可显式覆盖预设
   - **动态评分**：
     - 每个候选维护滑动窗口样本（`scoring.window`，默认 20）：成功记 `{ok:true, ttftMs}`，耗尽失败记 `{ok:false}`；
@@ -100,6 +101,9 @@
   },
   "ttft": { "firstTokenTimeoutMs": 20000 },
   "cooling": { "cooldownMs": 120000 },
+  "compaction": {
+    "enabled": false, "models": [], "fallbackToChain": true
+  },
   "degrade": {
     "enabled": true, "persist": true, "statePath": "~/.pi/pi-chains-state.json",
     "windowMs": 600000, "minSamples": 3, "failureRate": 0.5,
@@ -137,7 +141,7 @@
 4. `lib/chains.ts`：能力硬过滤 + 动态评分选路 + 全局冷却/retry 排除
 5. `lib/executor.ts`：组合重试核心；虚拟模型链记分/冷却/切候选；物理直选只重试；虚拟链终局失败通用不可重试错误（详情 `/pi-chains`）
 6. `extensions/pi-chains.ts`：官方 `registerVirtualModel`；链 id 来自官方选择态 `ctx.model`；**懒挂钩**（只有虚拟模型才安装，切物理/退出卸载恢复原生流）；`/pi-chains` 显示评分/全局降级
-7. 测试（全部假测）：104 项全绿（含策略预设/懒挂钩/配置校验/跨进程状态/场景模拟/E2E），含跨进程状态文件子进程测试/动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
+7. 测试（全部假测）：107 项全绿（含压缩模型）（含策略预设/懒挂钩/配置校验/跨进程状态/场景模拟/E2E），含跨进程状态文件子进程测试/动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
 
 ## 7. 当前环境状态
 

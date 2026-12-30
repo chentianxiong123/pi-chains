@@ -32,6 +32,7 @@ describe("配置：默认值与校验（归一最新）", () => {
 		expect(cfg.retry.fatalKeywords).toEqual([]);
 		expect(cfg.ttft.firstTokenTimeoutMs).toBe(20_000);
 		expect(cfg.cooling.cooldownMs).toBe(120_000);
+		expect(cfg.compaction).toEqual({ enabled: false, models: [], fallbackToChain: true });
 		expect(cfg.scoring).toMatchObject({
 			strategy: "cache-first",
 			enabled: true,
@@ -87,6 +88,12 @@ describe("配置：默认值与校验（归一最新）", () => {
 		expect(cfg.degrade.consecutiveFailures).toBe(3);
 		expect(cfg.ttft.firstTokenTimeoutMs).toBe(20_000);
 		expect(cfg.cooling.cooldownMs).toBe(120_000);
+	});
+
+	test("实验性压缩模型配置：覆盖与非法数组过滤", () => {
+		useConfig({ compaction: { enabled: true, models: ["fake/m2", "", 3], fallbackToChain: false } });
+		const cfg = loadConfig();
+		expect(cfg.compaction).toEqual({ enabled: true, models: ["fake/m2"], fallbackToChain: false });
 	});
 
 	test("策略预设：fastest/reliable 各自带默认权重，显式字段可覆盖", () => {

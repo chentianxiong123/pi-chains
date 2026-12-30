@@ -76,6 +76,7 @@ async function fire(log: RegistrationLog, event: string, payload: any, ctx: any)
 
 let cfgFile: string;
 let cfgAllFile: string;
+let cfgCompactionFile: string;
 
 beforeAll(() => {
 	cfgFile = join(tmpdir(), `pi-chains-smoke-${process.pid}.json`);
@@ -91,6 +92,13 @@ beforeAll(() => {
 		retry: { scope: "all" },
 		degrade: { persist: false },
 	}));
+	cfgCompactionFile = join(tmpdir(), `pi-chains-smoke-compaction-${process.pid}.json`);
+	writeFileSync(cfgCompactionFile, JSON.stringify({
+		enabled: true,
+		chains: { auto: ["fake/m1"] },
+		compaction: { enabled: true, models: ["fake/m2"], fallbackToChain: true },
+		degrade: { persist: false },
+	}));
 	process.env.PI_CHAINS_CONFIG = cfgFile;
 });
 
@@ -98,6 +106,7 @@ afterAll(() => {
 	delete process.env.PI_CHAINS_CONFIG;
 	rmSync(cfgFile, { force: true });
 	rmSync(cfgAllFile, { force: true });
+	rmSync(cfgCompactionFile, { force: true });
 });
 
 describe("pi-chains 注册表面", () => {
@@ -168,5 +177,29 @@ describe("懒挂钩：只对虚拟模型生效", () => {
 		} finally {
 			process.env.PI_CHAINS_CONFIG = cfgFile;
 		}
+	});
+});
+describe("实验性：专用压缩模型", () => {
+	test("compaction 开启：route(reason=direct) 走压缩候选，user 仍走普通链", () => {
+		const { api, log } = createApiStub();
+		process.env.PI_CHAINS_CONFIG = cfgCompactionFile;
+		try {
+			factory(api);
+			const vm = log.virtualModels[0];
+			const ctx = makeCtx(undefined);
+			const base = { thinkingLevel: "off", messages: [] };
+			expect(vm.route({ ...base, reason: "direct" }, ctx).model).toEqual(m2);
+			expect(vm.route({ ...base, reason: "user" }, ctx).model).toEqual(m1);
+		} finally {
+			process.env.PI_CHAINS_CONFIG = cfgFile;
+		}
+	});
+
+	test("compaction 默认关闭：direct 仍走普通链", () => {
+		const { api, log } = createApiStub();
+		factory(api);
+		const vm = log.virtualModels[0];
+		const ctx = makeCtx(undefined);
+		expect(vm.route({ thinkingLevel: "off", messages: [], reason: "direct" }, ctx).model).toEqual(m1);
 	});
 });
