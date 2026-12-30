@@ -48,9 +48,15 @@ export function createExecutor(deps: {
 	presenter: Presenter;
 	stats: SessionStats;
 	scoring: ScoreBoard;
+	/** 可选：合并写入全局状态（一次锁写完成成功/失败记录） */
+	recordOutcome?: {
+		success(model: ModelRef, ttftMs?: number): void;
+		failure(model: ModelRef, error: string): void;
+	};
 }) {
-	const { config, health, presenter, stats, scoring } = deps;
+	const { config, health, presenter, stats, scoring, recordOutcome } = deps;
 	const retryCore = createRetryCore({ retry: config.retry, ttft: config.ttft, stats });
+	let lastFailure: string | undefined;
 
 	function buildChain(
 		model: ModelRef,
@@ -167,8 +173,13 @@ export function createExecutor(deps: {
 						if (chainMode && i > 0) stats.switched++;
 						if (res.attempts > 1) stats.recovered++;
 						if (chainMode) {
-							health.markSuccess(cand.model);
-							scoring.recordSuccess(cand.key, res.ttftMs);
+							if (recordOutcome?.success) {
+								recordOutcome.success(cand.model, res.ttftMs);
+							} else {
+								health.markSuccess(cand.model);
+								scoring.recordSuccess(cand.key, res.ttftMs);
+							}
+							lastFailure = undefined;
 						}
 						presenter.announce("recovered", cand.label, res.attempts, ctx);
 						setWorking(undefined);
@@ -190,7 +201,12 @@ export function createExecutor(deps: {
 						paint();
 						stats.gaveUp++;
 						setWorking(undefined);
-						out.push(makeErrorEvent(res.error));
+						if (chainMode) {
+							lastFailure = res.error;
+							out.push(makeErrorEvent("pi-chains: 虚拟链请求失败（详情见 /pi-chains）"));
+						} else {
+							out.push(makeErrorEvent(res.error));
+						}
 						return;
 					}
 					case "nonRetryable": {
@@ -199,13 +215,22 @@ export function createExecutor(deps: {
 						paint();
 						stats.gaveUp++;
 						setWorking(undefined);
-						out.push(makeErrorEvent(res.error));
+						if (chainMode) {
+							lastFailure = res.error;
+							out.push(makeErrorEvent("pi-chains: 虚拟链请求失败（详情见 /pi-chains）"));
+						} else {
+							out.push(makeErrorEvent(res.error));
+						}
 						return;
 					}
 					case "exhausted": {
 						if (chainMode) {
-							health.markCooling(cand.model, res.error);
-							scoring.recordFailure(cand.key);
+							if (recordOutcome?.failure) {
+								recordOutcome.failure(cand.model, res.error);
+							} else {
+								health.markCooling(cand.model, res.error);
+								scoring.recordFailure(cand.key);
+							}
 							views[i].state = "cooling";
 						} else {
 							views[i].state = "failed";
@@ -229,16 +254,31 @@ export function createExecutor(deps: {
 			stats.gaveUp++;
 			setWorking(undefined);
 			const all = [...errors, ...skipped];
-			out.push(makeErrorEvent(all.length > 0 ? all.join("；") : "所有模型均不可用"));
+			const detail = all.length > 0 ? all.join("；") : "所有模型均不可用";
+			if (chainMode) {
+				lastFailure = detail;
+				out.push(makeErrorEvent("pi-chains: 虚拟链请求失败（详情见 /pi-chains）"));
+			} else {
+				out.push(makeErrorEvent(detail));
+			}
 		})().catch((err) => {
 			setWorking(undefined);
-			out.push(makeErrorEvent(err instanceof Error ? err.message : String(err)));
+			const detail = err instanceof Error ? err.message : String(err);
+			if (chainMode) {
+				lastFailure = detail;
+				out.push(makeErrorEvent("pi-chains: 虚拟链请求失败（详情见 /pi-chains）"));
+			} else {
+				out.push(makeErrorEvent(detail));
+			}
 		});
 
 		return out;
 	}
 
-	return { resilienceStream };
+	return {
+		resilienceStream,
+		getLastFailure: () => lastFailure,
+	};
 }
 
 export type Executor = ReturnType<typeof createExecutor>;

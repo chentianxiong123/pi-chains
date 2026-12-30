@@ -27,6 +27,8 @@ async function runCase(options: {
 	byModel: Record<string, number[]>;
 	maxAttempts: number;
 	model?: string;
+	scope?: "virtual" | "all";
+	settingsRetry?: boolean;
 }): Promise<{ status: number | null; out: string; err: string; mock: MockServer; cleanup: () => void }> {
 	const mock = createMockServer({ byModel: options.byModel });
 	const baseUrl = await mock.listen();
@@ -52,7 +54,7 @@ async function runCase(options: {
 	);
 	writeFileSync(
 		join(agentDir, "settings.json"),
-		JSON.stringify({ defaultProvider: "fake", defaultModel: "primary", retry: { enabled: false } }),
+		JSON.stringify({ defaultProvider: "fake", defaultModel: "primary", retry: { enabled: options.settingsRetry === true, maxRetries: 3, baseDelayMs: 20 } }),
 	);
 	const configFile = join(tmpdir(), `pi-chains-e2e-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
 	writeFileSync(
@@ -61,6 +63,7 @@ async function runCase(options: {
 			enabled: true,
 			chains: { auto: ["fake/primary", "fake/fallback"] },
 			retry: {
+				scope: options.scope ?? "virtual",
 				maxAttempts: options.maxAttempts,
 				backoff: { baseDelayMs: 10, maxDelayMs: 10, multiplier: 1, jitter: 0 },
 			},
@@ -119,13 +122,39 @@ describe("E2E：真 pi + 本地假供应商 + 虚拟模型链", () => {
 		}
 	}, 100_000);
 
-	test("物理模型直选（无虚拟模型）：只重试同一模型，不切备用", async () => {
-		const r = await runCase({ byModel: { primary: [500, 200], fallback: [200] }, maxAttempts: 3, model: "fake/primary" });
+	test("物理模型直选（无虚拟模型）：插件不拦截，由 pi 内置 retry 重试成功，不切备用", async () => {
+		const r = await runCase({ byModel: { primary: [500, 200], fallback: [200] }, maxAttempts: 3, model: "fake/primary", settingsRetry: true });
 		try {
 			expect(r.status, `pi 退出码非 0，stderr=${r.err.slice(-500)}`).toBe(0);
 			expect(r.out).toContain("PONG");
 			expect(r.mock.getCalls("primary")).toBe(2);
 			expect(r.mock.getCalls("fallback")).toBe(0);
+		} finally {
+			r.cleanup();
+		}
+	}, 100_000);
+
+	test("物理模型直选 + 插件 scope=virtual 且内置 retry 关闭：插件完全不重试（只 1 次请求）", async () => {
+		const r = await runCase({ byModel: { primary: [500, 200], fallback: [200] }, maxAttempts: 3, model: "fake/primary", settingsRetry: false });
+		try {
+			expect(r.status).not.toBe(0);
+			expect(r.mock.getCalls("primary")).toBe(1);
+			expect(r.mock.getCalls("fallback")).toBe(0);
+		} finally {
+			r.cleanup();
+		}
+	}, 100_000);
+
+	test("虚拟链全失败：返回不可重试终局错误，pi 内置 retry 不重复触发", async () => {
+		const r = await runCase({
+			byModel: { primary: [500], fallback: [500] },
+			maxAttempts: 1,
+			settingsRetry: true,
+		});
+		try {
+			expect(r.status).not.toBe(0);
+			expect(r.mock.getCalls("primary"), `stderr=${r.err} calls=${r.mock.getCalls("primary")}/${r.mock.getCalls("fallback")}`).toBe(1);
+			expect(r.mock.getCalls("fallback")).toBe(1);
 		} finally {
 			r.cleanup();
 		}

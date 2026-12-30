@@ -58,6 +58,10 @@ interface StateFile {
 export interface GlobalState {
 	health: Health;
 	scoring: ScoreBoard;
+	/** 虚拟链一次成功：记样本 + 清冷却/连续失败（一次锁写） */
+	recordChainSuccess(model: { provider: string; id: string } | undefined, ttftMs?: number): void;
+	/** 虚拟链一次耗尽失败：记失败样本 + 连续失败 + 冷却 + 降级判断（一次锁写） */
+	recordChainFailure(model: { provider: string; id: string } | undefined, error: string): void;
 	resetAll(): void;
 	refresh(force?: boolean): void;
 	readonly filePath: string | undefined;
@@ -354,42 +358,46 @@ export function createGlobalState(config: ResilienceConfig): GlobalState {
 		}
 	}
 
+	function applySuccess(rec: ModelRecord, now: number, ttftMs?: number): void {
+		rec.samples.push({ at: now, ok: true, ...(typeof ttftMs === "number" && ttftMs >= 0 ? { ttftMs } : {}) });
+		rec.consecutiveFailures = 0;
+		rec.coolingUntil = 0;
+		rec.lastError = undefined;
+	}
+
+	function applyFailure(rec: ModelRecord, now: number, error?: string, applyCooling = false): void {
+		rec.samples.push({ at: now, ok: false });
+		rec.consecutiveFailures++;
+		if (error) rec.lastError = error;
+		if (applyCooling && config.cooling.cooldownMs > 0) {
+			rec.coolingUntil = Math.max(rec.coolingUntil, now + config.cooling.cooldownMs);
+		}
+		if (degrade.enabled) {
+			const active = degrade.windowMs > 0
+				? rec.samples.filter((s) => s.at >= now - degrade.windowMs)
+				: rec.samples;
+			if (active.length >= degrade.minSamples) {
+				const failures = active.filter((s) => !s.ok).length;
+				const failureRate = failures / active.length;
+				if (failureRate >= degrade.failureRate || rec.consecutiveFailures >= degrade.consecutiveFailures) {
+					if (degrade.cooldownMs > 0) {
+						rec.coolingUntil = Math.max(rec.coolingUntil, now + degrade.cooldownMs);
+					}
+				}
+			}
+		}
+	}
+
 	const scoring: ScoreBoard = {
 		minSamples: scoringConfig.minSamples,
 		window: scoringConfig.window,
 		warmup: scoringConfig.warmup,
 
 		recordSuccess(key, ttftMs) {
-			mutateRecord(key, (rec, now) => {
-				rec.samples.push({
-					at: now,
-					ok: true,
-					...(typeof ttftMs === "number" && ttftMs >= 0 ? { ttftMs } : {}),
-				});
-				rec.consecutiveFailures = 0;
-				rec.coolingUntil = 0;
-				rec.lastError = undefined;
-			});
+			mutateRecord(key, (rec, now) => applySuccess(rec, now, ttftMs));
 		},
 		recordFailure(key) {
-			mutateRecord(key, (rec, now) => {
-				rec.samples.push({ at: now, ok: false });
-				rec.consecutiveFailures++;
-				if (degrade.enabled) {
-					const active = degrade.windowMs > 0
-						? rec.samples.filter((s) => s.at >= now - degrade.windowMs)
-						: rec.samples;
-					if (active.length >= degrade.minSamples) {
-						const failures = active.filter((s) => !s.ok).length;
-						const failureRate = failures / active.length;
-						if (failureRate >= degrade.failureRate || rec.consecutiveFailures >= degrade.consecutiveFailures) {
-							if (degrade.cooldownMs > 0) {
-								rec.coolingUntil = Math.max(rec.coolingUntil, now + degrade.cooldownMs);
-							}
-						}
-					}
-				}
-			});
+			mutateRecord(key, (rec, now) => applyFailure(rec, now, undefined, false));
 		},
 		hasEnoughSamples(key) {
 			return recentSamples(currentRecord(key)).length >= scoringConfig.minSamples;
@@ -429,5 +437,19 @@ export function createGlobalState(config: ResilienceConfig): GlobalState {
 		},
 	};
 
-	return { health, scoring, resetAll, refresh, filePath: statePath };
+	return {
+		health,
+		scoring,
+		recordChainSuccess(model, ttftMs) {
+			if (!model) return;
+			mutateRecord(keyOf(model), (rec, now) => applySuccess(rec, now, ttftMs));
+		},
+		recordChainFailure(model, error) {
+			if (!model) return;
+			mutateRecord(keyOf(model), (rec, now) => applyFailure(rec, now, error, true));
+		},
+		resetAll,
+		refresh,
+		filePath: statePath,
+	};
 }

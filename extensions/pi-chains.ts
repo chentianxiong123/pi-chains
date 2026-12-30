@@ -15,17 +15,19 @@ import { pickRouteModel } from "../lib/chains.js";
 import { debug, keyOf, parseModelRef } from "../lib/core.js";
 
 // ============================================================================
-// extensions/pi-chains.ts —— 接入层
-// 方向：重试与虚拟模型解耦。
-//   - 重试：通用单模型能力（lib/retry.ts），物理模型直选也有，不切模型、不冷却
-//   - 虚拟模型：用户配置的回退链（config.chains.<id> === 虚拟模型 pi-chains/<id>）
-//       仅当官方选择态 ctx.model 是 pi-chains/<id> 时，才走链循环 + 冷却 + 切候选
-//   - route()：只管本轮从链上哪个物理模型开始（不实现重试）
-//   - 不劫持用户模型选择；链外不自动切模型
-// 双运行时接入：
-//   - pi-rust 0.13：getProvider 只有 id/name/auth → 用 registerProvider(api, streamSimple)
-//     覆盖各 API 流，内部调用 @earendil-works/pi-ai 内置 streamSimpleXxx 直通
-//   - JS pi 1.10：直接包装 provider 对象的 stream/streamSimple
+// extensions/pi-chains.ts —— 接入层（懒挂钩：只有虚拟模型请求才拦截）
+//
+// 方向：
+//   - 虚拟模型 pi-chains/<chain> = 用户配置的回退链（官方 registerVirtualModel）
+//   - 重试层独立（lib/retry.ts）；默认 retry.scope="virtual"：
+//       * 选中虚拟模型 → 安装请求钩子（只覆盖链候选用到的 API/provider）
+//       * 物理模型直选 → 卸载钩子，完全走 pi 原生流 + pi 内置 retry（零插件开销）
+//       * retry.scope="all" → 物理模型也走插件重试（需自行关内置 retry）
+//   - 全局模型健康/评分/降级 = 跨进程共享状态文件（lib/state.ts）
+// 双运行时：
+//   - pi-rust 0.13：getProvider 只有 id/name/auth → registerProvider(api, streamSimple)
+//     覆盖 API 流；切回物理/关闭时 unregisterProvider 恢复原生 API
+//   - JS pi 1.10：包装 provider 对象的 stream/streamSimple；卸载时恢复原函数
 // ============================================================================
 
 const VIRTUAL_PROVIDER = "pi-chains";
@@ -53,16 +55,29 @@ export default function (pi: ExtensionAPI) {
 	const scoring = state.scoring;
 	const presenter = createPresenter(config, health);
 	const stats: SessionStats = { attempts: 0, retried: 0, recovered: 0, failedOver: 0, switched: 0, gaveUp: 0 };
-	const executor = createExecutor({ config, health, presenter, stats, scoring });
+	const executor = createExecutor({
+		config,
+		health,
+		presenter,
+		stats,
+		scoring,
+		recordOutcome: {
+			success: (m, ttftMs) => state.recordChainSuccess(m, ttftMs),
+			failure: (m, error) => state.recordChainFailure(m, error),
+		},
+	});
 
-	/** JS pi 路径：provider 原始 stream（包装前捕获） */
+	/** JS pi：provider 原始 stream（包装前捕获） */
 	const origStreams = new Map<string, {
 		stream?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream;
 		streamSimple?: (m: Model<Api>, c: TranscriptContext, o?: StreamOptions) => AssistantMessageEventStream;
 	}>();
-	const wrappedNativeProviders = new Set<string>();
-	/** pi-rust 路径：已覆盖流实现的 api */
-	const wrappedApis = new Set<string>();
+	/** JS pi：已包装的 provider（保存 base + 原函数，用于卸载恢复） */
+	const nativeWraps = new Map<string, { base: any; origStream: any; origSimple: any }>();
+	/** pi-rust：已覆盖流实现的 api → 注册的 synthetic provider 名（用于 unregister 恢复） */
+	const apiWraps = new Map<string, string>();
+	/** 当前已安装钩子的目标签名；相同则不重复安装 */
+	let installedSignature: string | undefined;
 
 	let activeCtx: any;
 
@@ -85,14 +100,16 @@ export default function (pi: ExtensionAPI) {
 		return resolveModels(ctx, specs).map((m) => ({ provider: m.provider, id: m.id }));
 	}
 
-	/** 链 id 直接来自官方选择态：ctx.model 是虚拟模型 pi-chains/<id> 才有链；物理模型直选返回 undefined */
-	function currentChainId(ctx: any): string | undefined {
-		const m = ctx?.model;
-		if (!m || m.provider !== VIRTUAL_PROVIDER) return undefined;
-		const id = typeof m.id === "string" ? m.id : undefined;
+	function selectedVirtualChain(model: any): string | undefined {
+		if (!model || model.provider !== VIRTUAL_PROVIDER) return undefined;
+		const id = typeof model.id === "string" ? model.id : undefined;
 		if (!id) return undefined;
 		const specs = config.chains[id];
 		return Array.isArray(specs) && specs.length > 0 ? id : undefined;
+	}
+
+	function currentChainId(ctx: any): string | undefined {
+		return selectedVirtualChain(ctx?.model);
 	}
 
 	// ---- 注册虚拟模型（官方机制；链 = 虚拟模型） ----
@@ -109,6 +126,8 @@ export default function (pi: ExtensionAPI) {
 				if (models.length === 0) {
 					throw new Error(`pi-chains/${chainId}: 链上没有可用模型（检查配置里的 provider/model）`);
 				}
+				// 兜底确保钩子已挂（正常由 session_start/model_select 安装）
+				if (!installedSignature) installHooks(ctx, ctx.model);
 				const chosen = pickRouteModel(request, models, health, config.scoring.enabled ? scoring : undefined);
 				debug(`route pi-chains/${chainId} (${request.reason}) -> ${keyOf(chosen)}`);
 				return { model: chosen, thinkingLevel: request.thinkingLevel };
@@ -123,7 +142,7 @@ export default function (pi: ExtensionAPI) {
 		if (name) return typeof ns[name] === "function";
 		if (api === "bedrock-converse-stream") return typeof ns.bedrockConverseStreamApi === "function";
 		if (api === "pi-messages") return typeof ns.piMessagesApi === "function";
-		return !wrappedApis.has(api) && typeof ns.streamSimple === "function";
+		return !apiWraps.has(api) && typeof ns.streamSimple === "function";
 	}
 
 	function callBuiltin(model: Model<Api>, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
@@ -137,7 +156,7 @@ export default function (pi: ExtensionAPI) {
 		if (api === "pi-messages" && typeof ns.piMessagesApi === "function") {
 			return ns.piMessagesApi().streamSimple(model, context, options);
 		}
-		if (!wrappedApis.has(api) && typeof ns.streamSimple === "function") {
+		if (!apiWraps.has(api) && typeof ns.streamSimple === "function") {
 			return ns.streamSimple(model, context, options);
 		}
 		throw new Error(`pi-chains: 没有可用的内置流实现（api=${api}）`);
@@ -176,12 +195,12 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 
-	// ---- pi-rust：按 API 覆盖 streamSimple（重试对所有模型生效；是否走链由 ctx.model 决定） ----
+	// ---- pi-rust：按 API 覆盖 streamSimple ----
 	function wrapApi(api: string) {
-		if (!api || wrappedApis.has(api)) return;
+		if (!api || apiWraps.has(api)) return;
 		if (!hasBuiltinStream(api)) { debug(`wrapApi ${api}: no builtin stream export, skip`); return; }
-		wrappedApis.add(api);
 		const providerName = `pi-chains-api-${api.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+		apiWraps.set(api, providerName);
 		pi.registerProvider(providerName, {
 			api,
 			streamSimple: (model: Model<Api>, context: TranscriptContext, options?: StreamOptions) => {
@@ -200,9 +219,9 @@ export default function (pi: ExtensionAPI) {
 		debug(`wrapApi ${api}: registered via ${providerName}`);
 	}
 
-	// ---- JS pi：直接改 provider 对象上的 stream/streamSimple ----
+	// ---- JS pi：包装 provider 对象 ----
 	function wrapNativeProvider(providerId: string | undefined, ctx: any) {
-		if (!providerId || providerId === VIRTUAL_PROVIDER || wrappedNativeProviders.has(providerId)) return;
+		if (!providerId || providerId === VIRTUAL_PROVIDER || nativeWraps.has(providerId)) return;
 		let base: any;
 		try {
 			base = ctx?.modelRegistry?.getProvider?.(providerId);
@@ -212,7 +231,7 @@ export default function (pi: ExtensionAPI) {
 		const origSimple = base.streamSimple;
 		if (!origStream && !origSimple) return;
 		origStreams.set(providerId, { stream: origStream, streamSimple: origSimple });
-		wrappedNativeProviders.add(providerId);
+		nativeWraps.set(providerId, { base, origStream, origSimple });
 
 		function produceOther(ctx: any, mi: ModelRef, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
 			wrapNativeProvider(mi.provider, ctx);
@@ -251,61 +270,99 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function wrapAll(ctx: any, extraProvider?: string, extraModel?: Model<Api>) {
+	function uninstallHooks(): void {
+		for (const [providerId, saved] of nativeWraps) {
+			try {
+				if (saved.origStream) saved.base.stream = saved.origStream;
+				if (saved.origSimple) saved.base.streamSimple = saved.origSimple;
+				pi.registerProvider(saved.base);
+			} catch (e) {
+				debug(`uninstallHooks ${providerId}: restore failed: ${e instanceof Error ? e.message : String(e)}`);
+			}
+		}
+		nativeWraps.clear();
+		origStreams.clear();
+		for (const [api, providerName] of apiWraps) {
+			try {
+				const unregister = (pi as any).unregisterProvider;
+				if (typeof unregister === "function") unregister.call(pi, providerName);
+			} catch (e) {
+				debug(`uninstallHooks ${api}: unregister failed: ${e instanceof Error ? e.message : String(e)}`);
+			}
+		}
+		apiWraps.clear();
+		installedSignature = undefined;
+	}
+
+	function installHooks(ctx: any, extraModel?: Model<Api>): void {
+		const selected = extraModel ?? ctx?.model;
+		const virtualChain = selectedVirtualChain(selected);
+		const scopeAll = config.retry.scope === "all";
+		if (!virtualChain && !scopeAll) {
+			uninstallHooks();
+			return;
+		}
+
 		const modelsByProvider = new Map<string, Model<Api>[]>();
 		const addModel = (m: Model<Api> | undefined) => {
-			if (!m || !m.provider) return;
+			if (!m || !m.provider || m.provider === VIRTUAL_PROVIDER) return;
 			const list = modelsByProvider.get(m.provider) ?? [];
 			if (!list.some((x) => x.id === m.id && x.api === m.api)) list.push(m);
 			modelsByProvider.set(m.provider, list);
 		};
-		if (extraModel) addModel(extraModel);
-		if (ctx?.model && ctx.model.provider !== VIRTUAL_PROVIDER) addModel(ctx.model);
-		try {
-			for (const m of ctx?.modelRegistry?.getAll?.() ?? []) addModel(m);
-		} catch { /* ignore */ }
-		for (const specs of Object.values(config.chains)) {
-			for (const m of resolveModels(ctx, specs ?? [])) addModel(m);
+
+		if (virtualChain) {
+			for (const m of resolveModels(ctx, config.chains[virtualChain])) addModel(m);
+		} else if (scopeAll) {
+			if (ctx?.model) addModel(ctx.model);
+			if (extraModel) addModel(extraModel);
+			try {
+				for (const m of ctx?.modelRegistry?.getAll?.() ?? []) addModel(m);
+			} catch { /* ignore */ }
+			for (const specs of Object.values(config.chains)) {
+				for (const m of resolveModels(ctx, specs ?? [])) addModel(m);
+			}
 		}
 
-		const providers = new Set<string>(modelsByProvider.keys());
-		if (extraProvider) providers.add(extraProvider);
-		if (ctx?.model?.provider) providers.add(ctx.model.provider);
+		const signature = Array.from(modelsByProvider.entries())
+			.map(([provider, list]) => `${provider}:${list.map((m) => `${m.id}/${m.api}`).sort().join(",")}`)
+			.sort()
+			.join("|");
+		if (signature === installedSignature) return;
+		uninstallHooks();
+		if (!signature) return;
 
 		const rustApis = new Set<string>();
-		for (const providerId of providers) {
-			if (!providerId || providerId === VIRTUAL_PROVIDER) continue;
+		for (const [providerId, list] of modelsByProvider) {
 			let base: any;
 			try { base = ctx?.modelRegistry?.getProvider?.(providerId); } catch { /* stale */ }
 			if (base && (typeof base.stream === "function" || typeof base.streamSimple === "function")) {
 				wrapNativeProvider(providerId, ctx);
 				continue;
 			}
-			for (const m of modelsByProvider.get(providerId) ?? []) {
-				if (m.api) rustApis.add(m.api);
-			}
-			if (extraModel && extraModel.provider === providerId && extraModel.api) rustApis.add(extraModel.api);
+			for (const m of list) if (m.api) rustApis.add(m.api);
 		}
 		for (const api of rustApis) wrapApi(api);
+		installedSignature = signature;
 	}
 
-	// ---- 生命周期 ----
+	// ---- 生命周期（懒挂钩/卸载） ----
 	pi.on("session_start", async (_event, ctx) => {
 		activeCtx = ctx;
-		wrapAll(ctx);
+		installHooks(ctx, ctx.model);
 		presenter.attach(ctx);
 		presenter.setSelection(ctx.model);
 	});
 
 	pi.on("model_select", async (event, ctx) => {
 		activeCtx = ctx;
-		wrapAll(ctx, event.model?.provider, event.model);
+		installHooks(ctx, event.model);
 		presenter.attach(ctx);
 		presenter.setSelection(event.model);
 	});
 
-	pi.on("session_before_switch", () => { presenter.dispose(); });
-	pi.on("session_shutdown", () => { presenter.dispose(); });
+	pi.on("session_before_switch", () => { uninstallHooks(); presenter.dispose(); });
+	pi.on("session_shutdown", () => { uninstallHooks(); presenter.dispose(); });
 	pi.on("session_before_fork", () => { presenter.dispose(); });
 	pi.on("session_before_compact", () => { presenter.dispose(); });
 
@@ -322,10 +379,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			const lines: string[] = [];
 			const chainIds = Object.keys(config.chains).filter((id) => (config.chains[id]?.length ?? 0) > 0);
-			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
+			lines.push(`pi-chains: ${config.enabled ? "on" : "off"} | retry.scope=${config.retry.scope} | 重试 ${config.retry.maxAttempts} 次 | 首字超时 ${config.ttft.firstTokenTimeoutMs}ms | 冷却 ${config.cooling.cooldownMs}ms`);
 			lines.push(`评分: ${config.scoring.enabled ? "on" : "off"} | minSamples=${config.scoring.minSamples} window=${config.scoring.window} warmup=${config.scoring.warmup} | 成功率×${config.scoring.successRateWeight} − min(首字秒×${config.scoring.ttftWeight}, ${config.scoring.ttftPenaltyCap}) − 失败率×${config.scoring.failurePenalty}`);
 			lines.push(`全局降级: ${config.degrade.enabled ? "on" : "off"} | 窗口 ${Math.round(config.degrade.windowMs / 1000)}s 样本≥${config.degrade.minSamples} 失败率≥${config.degrade.failureRate} 或 连续失败≥${config.degrade.consecutiveFailures} → 冷却 ${Math.round(config.degrade.cooldownMs / 1000)}s | 共享=${config.degrade.persist ? (state.filePath ?? "on") : "off(仅进程内)"}`);
-			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（重试仍对所有模型生效）");
+			lines.push(chainIds.length > 0 ? `虚拟链: ${chainIds.map((id) => `pi-chains/${id}`).join("、")}` : "虚拟链: 未配置（retry.scope=all 时重试对所有模型生效）");
 			for (const id of chainIds) {
 				lines.push(`  pi-chains/${id}: ${config.chains[id].join(" → ")}`);
 				for (const spec of config.chains[id]) {
@@ -347,6 +404,8 @@ export default function (pi: ExtensionAPI) {
 			} else {
 				lines.push("冷却中: 无");
 			}
+			const lastFailure = executor.getLastFailure();
+			if (lastFailure) lines.push(`上次失败: ${lastFailure.slice(0, 300)}`);
 			lines.push(`本会话: 尝试 ${stats.attempts}，重试 ${stats.retried}，救回 ${stats.recovered}，切模型 ${stats.failedOver}，备用成功 ${stats.switched}，放弃 ${stats.gaveUp}`);
 			ctx.ui.notify(lines.join("\n"), "info");
 		},

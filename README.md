@@ -1,7 +1,7 @@
 # pi-chains
 
 > 单插件 **pi-chains**：独立的重试层 + 用户自愿配置的虚拟模型回退链（动态评分选最快候选 + 失败冷却/回退）。两者解耦：
-> **重试**只对同一个模型重试（物理模型直选也能用，不切模型、不冷却）；**虚拟模型**才带链、动态评分、冷却和耗尽切下一个。
+> 默认 `retry.scope="virtual"`：**只有选中虚拟模型时才挂请求钩子**（重试/链/评分/全局降级）；物理模型直选完全走 pi 原生流 + pi 内置 retry，插件不拦截（零额外开销）。`retry.scope="all"` 可改成物理模型也走插件重试。
 > 不注入消息、不依赖 pi 内置 retry、不透传失败候选的输出；内容一旦产出绝不重放。
 
 ## 它做什么
@@ -38,6 +38,7 @@ pi install git:github.com/chentianxiong123/pi-chains
     "auto": ["cpa/sensenova-6.9-flash", "cpa/glm-5.3-flash"]
   },
   "retry": {
+    "scope": "virtual",
     "maxAttempts": 3,
     "backoff": { "baseDelayMs": 3000, "maxDelayMs": 60000, "multiplier": 2, "jitter": 0.1 },
     "retryStatus": [],
@@ -75,6 +76,7 @@ pi install git:github.com/chentianxiong123/pi-chains
 | `enabled` | `true` | 插件总开关 |
 | `showStatus` | `true` | 是否显示底部状态行/链 widget/非 UI stderr 提示 |
 | `chains` | `{}` | 虚拟模型 id → 候选链 `["provider/model", ...]`；每条注册成虚拟模型 `pi-chains/<id>`。留空则不注册虚拟模型；重试仍对所有模型生效 |
+| `retry.scope` | `virtual` | `virtual`: 只选中虚拟模型时拦截（物理模型走 pi 内置 retry）；`all`: 物理模型也走插件重试（建议关内置 retry） |
 | `retry.maxAttempts` | `3` | **每个模型内**最大尝试次数（含首次） |
 | `retry.backoff` | 3000/60000/2/0.1 | 基础延迟 / 上限 / 指数倍数 / 抖动 |
 | `ttft.firstTokenTimeoutMs` | `20000` | 首字看门狗毫秒；`0` 关闭。首字到达即停表 |
@@ -136,8 +138,10 @@ pi install git:github.com/chentianxiong123/pi-chains
 
 ## 双运行时适配
 
-- **pi-rust（0.13.x）**：`getProvider` 只给 `id/name/auth`，用 `pi.registerProvider(apiProviderName, { api, streamSimple })` 覆盖 catalog 中各模型 API 的流实现（重试对所有模型生效），内部调用 `@earendil-works/pi-ai` 的内置 `streamSimpleXxx` 直通防递归。选中虚拟模型（`ctx.model` 是 `pi-chains/<id>`）时走链组合；物理模型直选只做单模型重试。
-- **JS 版 pi（1.10.x）**：provider 对象带 `stream/streamSimple`，直接包装并 `registerProvider(base)`。
+- **懒挂钩**：`session_start` / `model_select` 时看 `ctx.model`；默认只选中虚拟模型（`pi-chains/<id>`）才安装请求钩子且只覆盖链候选用到的 API/provider；切回物理模型 / session 结束卸载钩子恢复原生流。
+- **pi-rust（0.13.x）**：`getProvider` 只给 `id/name/auth`，用 `pi.registerProvider(apiProviderName, { api, streamSimple })` 覆盖 API 流，内部调用 `@earendil-works/pi-ai` 内置 `streamSimpleXxx` 直通防递归；卸载时 `unregisterProvider` 恢复原生 API。
+- **JS 版 pi（1.10.x）**：保存原始 `stream/streamSimple` 后包装，卸载时恢复原函数。
+- **虚拟链终局失败**返回通用不可重试错误（详情在 `/pi-chains`），避免 pi 内置 retry 再整轮重跑。
 
 ## 测试（全部假测，不调真实模型）
 
@@ -145,6 +149,6 @@ pi install git:github.com/chentianxiong123/pi-chains
 bun test test/
 ```
 
-覆盖：分类器（含可配状态码/关键词规则）、冷却时间表、全局共享状态（文件持久化/跨实例/跨进程子进程/降级失败率与连续失败规则/成功清理/reset）、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（只重试不切模型不冷却）、呈现层、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理模型直选只重试不切备用）。
+覆盖：分类器（含可配状态码/关键词规则）、冷却时间表、全局共享状态（文件持久化/跨实例/跨进程子进程/降级失败率与连续失败规则/成功清理/reset）、动态评分（ScoreBoard 公式/窗口/失败惩罚/预热/权重配置/10 个实践场景模拟）、虚拟链选路（最快候选/能力图片过滤/冷却跳过/retry 排除 failed）、独立重试核心（单模型重试/首字看门狗/首字停表回归/已产出不重放/abort/状态码逐次复位）、链组合（耗尽冷却切下一个/冷却跳过/成功失败记分）、物理模型直选（scope=virtual 时插件完全不拦截、由 pi 内置 retry 自己重试）、呈现层、注册表面，以及 **真 pi 进程 + 本地假供应商（127.0.0.1 mock server）** 的 E2E（模型内重试成功、主模型失败切备用成功、物理直选走内置 retry、虚拟链全失败不触发内置 retry 双重跑）。
 
 > 设计文档：`docs/decoupling-retry-and-virtual-model.md`（重试与虚拟模型解耦最终方向）、`docs/global-shared-state-design.md`（跨进程全局模型健康状态设计）。

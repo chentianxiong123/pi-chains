@@ -141,11 +141,13 @@ export function createPresenter(config: ResilienceConfig, health: Health): Prese
 		},
 
 		setSelection(model) {
-			selection = model ? { provider: model.provider, id: model.id } : undefined;
 			if (model?.provider === VIRTUAL_PROVIDER && config.chains[model.id]) {
+				selection = { provider: model.provider, id: model.id };
 				chainId = model.id;
 				items = initialItems(model.id);
 			} else {
+				// 物理模型直选：pi-chains 不显示常驻 UI（不参与请求/链，保持原生界面干净）
+				selection = undefined;
 				chainId = undefined;
 				items = [];
 			}

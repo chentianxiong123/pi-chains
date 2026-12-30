@@ -14,6 +14,12 @@ export interface ResilienceConfig {
 	/** 命名回退链：链 id -> ["provider/model", ...]；每条链注册成虚拟模型 pi-chains/<id> */
 	chains: Record<string, string[]>;
 	retry: {
+		/**
+		 * 插件请求层重试/拦截范围：
+		 *   virtual: 只选中虚拟模型 pi-chains/<chain> 时挂请求钩子；物理模型完全原生（pi 内置 retry）
+		 *   all:     物理模型也走插件重试（此时建议关 pi 内置 retry 避免双重）
+		 */
+		scope: "virtual" | "all";
 		maxAttempts: number;
 		backoff: { baseDelayMs: number; maxDelayMs: number; multiplier: number; jitter: number };
 		/** 额外可重试 HTTP 状态码（并集到内置 408/429/5xx） */
@@ -81,6 +87,7 @@ export const DEFAULT_CONFIG: ResilienceConfig = {
 	showStatus: true,
 	chains: {},
 	retry: {
+		scope: "virtual",
 		maxAttempts: 3,
 		backoff: { baseDelayMs: 3000, maxDelayMs: 60000, multiplier: 2, jitter: 0.1 },
 		retryStatus: [],
@@ -145,6 +152,7 @@ export function loadConfig(): ResilienceConfig {
 	if (!Number.isFinite(cfg.retry.maxAttempts) || cfg.retry.maxAttempts < 1) cfg.retry.maxAttempts = DEFAULT_CONFIG.retry.maxAttempts;
 	if (!Number.isFinite(cfg.ttft.firstTokenTimeoutMs) || cfg.ttft.firstTokenTimeoutMs < 0) cfg.ttft.firstTokenTimeoutMs = DEFAULT_CONFIG.ttft.firstTokenTimeoutMs;
 	if (!Number.isFinite(cfg.cooling.cooldownMs) || cfg.cooling.cooldownMs < 0) cfg.cooling.cooldownMs = DEFAULT_CONFIG.cooling.cooldownMs;
+	if (cfg.retry.scope !== "virtual" && cfg.retry.scope !== "all") cfg.retry.scope = DEFAULT_CONFIG.retry.scope;
 	if (!Array.isArray(cfg.retry.retryStatus)) cfg.retry.retryStatus = [];
 	if (!Array.isArray(cfg.retry.fatalStatus)) cfg.retry.fatalStatus = [];
 	if (!Array.isArray(cfg.retry.retryKeywords)) cfg.retry.retryKeywords = [];

@@ -21,6 +21,10 @@ export function makeErrorEvent(message: string): AssistantMessageEvent {
 		reason: "error",
 		error: {
 			role: "assistant",
+			api: "",
+			provider: "",
+			model: "",
+			timestamp: Date.now(),
 			stopReason: "error",
 			errorMessage: message,
 			content: [],

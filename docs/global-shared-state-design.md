@@ -107,7 +107,7 @@
 写入结果时机（仅虚拟模型链请求）：
 - 候选成功 → `scoring.recordSuccess(key, ttftMs)`：追加成功样本、`consecutiveFailures=0`、清 `coolingUntil`、清 `lastError`
 - 候选重试耗尽 → `health.markCooling(model, error)`（旧 `cooling.cooldownMs` 冷却 + lastError），随后 `scoring.recordFailure(key)`（追加失败样本、连续失败+1、评估降级）
-- 物理模型直选请求：不写/不读全局账本
+- 物理模型直选请求（默认 `retry.scope="virtual"`）完全不被插件拦截：不写/不读全局账本，走 pi 原生流 + pi 内置 retry
 
 路由时全局状态如何生效（`lib/chains.ts`）：
 - 能力硬过滤后，用 `health.isHealthy(key)` 过滤冷却/降级候选
@@ -128,14 +128,14 @@
 ## 6. 性能与代价
 
 - 插件常驻/加载：与之前相同，factory 只注册虚拟模型/命令/事件，无定时器、无后台线程、无主动网络
-- 物理模型直选：不触发虚拟链组合，不进行全局状态写入/评分记录；仅扩展加载与 model_select 判断的微秒级成本
+- 物理模型直选：懒挂钩不安装（切回物理时卸载并恢复原生流/API），无 JS 桥接、不进行全局状态写入/评分记录；仅扩展加载与 model_select 判断的微秒级成本
 - 虚拟模型请求：每个成功结果写一次状态文件（锁+JSON+rename），每个耗尽失败写两次（markCooling + recordFailure）；读状态每次 `statSync`（微秒级）
 - 状态文件有界：每模型最多约 100 条样本（或 `scoring.window` 更大时取窗口值），不会无限增长
 - 相比模型延迟（百毫秒～秒级），状态文件 IO 开销可忽略；多进程锁竞争在个人使用下极少
 
 ## 7. 测试覆盖（全部假测）
 
-`bun test test/`：**90 pass / 0 fail**。全局状态相关（`test/state.test.ts`）：
+`bun test test/`：**92 pass / 0 fail**。全局状态相关（`test/state.test.ts`）：
 - 同进程两个 `state` 实例共享同一文件：一边降级另一边立即看到
 - 失败率规则：1/3 失败不降级、2/4（0.5）降级
 - 连续失败规则：失败率低但连续失败达阈值也降级
@@ -149,6 +149,6 @@
 ## 8. 当前未完成 / 明确边界
 
 - 插件尚未加载到用户环境、未做真实模型验证（`~/.pi/agent/extensions/` 无 `pi-chains` 软链）
-- `retry.scope`（是否仅虚拟模型走我们重试、物理模型交回 pi 内置 retry）之前讨论过但未实现；当前实现仍是重试对所有模型生效（物理直选只重试、不写全局状态/不评分）
+- 已实现懒挂钩：默认只虚拟模型走插件重试，物理模型交回 pi 内置 retry；`retry.scope="all"` 可改回全量
 - 未实现：三态熔断/半开探测、配额跨进程 store、主动探测、协议/参数整流、Web 面板、评分持久化外的决策日志
 - 公式结构固定为“成功率 − 首字延迟 − 失败惩罚”三项（系数/窗口/预热/分类规则/降级参数均可配）

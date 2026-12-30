@@ -221,8 +221,10 @@ describe("虚拟模型链组合：重试耗尽 → 冷却 → 切下一个", () 
 		for await (const e of stream) evs.push(e);
 		const err = evs.find((e) => e.type === "error");
 		expect(err).toBeTruthy();
-		expect(err.error.errorMessage).toContain("冷却中");
-		expect(err.error.errorMessage).toContain("cpa/m2");
+		expect(err.error.errorMessage).toContain("虚拟链请求失败");
+		const detail = executor.getLastFailure() ?? "";
+		expect(detail).toContain("冷却中");
+		expect(detail).toContain("cpa/m2");
 		expect(fallbackCalls).toBe(0);
 	});
 
@@ -239,7 +241,8 @@ describe("虚拟模型链组合：重试耗尽 → 冷却 → 切下一个", () 
 		const evs: any[] = [];
 		for await (const e of stream) evs.push(e);
 		const err = evs.find((e) => e.type === "error");
-		const msg = err.error.errorMessage;
+		expect(err.error.errorMessage).toContain("虚拟链请求失败");
+		const msg = executor.getLastFailure() ?? "";
 		expect(msg).toContain("cpa/m1");
 		expect(msg).toContain("503");
 		expect(msg).toContain("试 3 次");
@@ -262,7 +265,8 @@ describe("虚拟模型链组合：重试耗尽 → 冷却 → 切下一个", () 
 		const evs: any[] = [];
 		for await (const e of stream) evs.push(e);
 		expect(primaryCalls).toBe(3);
-		expect(evs.find((e) => e.type === "error").error.errorMessage).toContain("cpa/m2: 冷却中");
+		expect(evs.find((e) => e.type === "error").error.errorMessage).toContain("虚拟链请求失败");
+		expect(executor.getLastFailure()).toContain("cpa/m2: 冷却中");
 	});
 });
 
