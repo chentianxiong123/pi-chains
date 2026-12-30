@@ -122,11 +122,11 @@
 - 劫持/自动改变用户模型选择；链外自动切模型
 - 迟滞换模、priority 分层复杂状态机（当前只做轻量动态评分）
 - 三态熔断、半开探测、错误率阈值
-- 主动探测/prewarm 打真实上游、重复/退化检测、健康/评分持久化
+- 主动探测/prewarm 打真实上游、重复/退化检测
 - 通道池/权重/round-robin/least-busy/latency-based 通道选择
 - 硬限额关键词特殊处理、流式 idle 超时（先不做）
-- 多套冷却/熔断机制
-- pi-notify、allow/deny 名单、matchStatus/matchText、precondition 限量重试、maxTotalWaitMs、attemptMax 动态收紧
+- 多套冷却/熔断机制；桌面通知（pi-notify）
+- 物理模型默认被插件拦截（默认 retry.scope=virtual；仅虚拟模型安装钩子）
 
 ## 6. 实现状态
 
@@ -136,7 +136,7 @@
 4. `lib/chains.ts`：能力硬过滤 + 动态评分选路 + 全局冷却/retry 排除
 5. `lib/executor.ts`：组合重试核心；虚拟模型链记分/冷却/切候选；物理直选只重试；虚拟链终局失败通用不可重试错误（详情 `/pi-chains`）
 6. `extensions/pi-chains.ts`：官方 `registerVirtualModel`；链 id 来自官方选择态 `ctx.model`；**懒挂钩**（只有虚拟模型才安装，切物理/退出卸载恢复原生流）；`/pi-chains` 显示评分/全局降级
-7. 测试（全部假测）：92 项全绿，含跨进程状态文件子进程测试/动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
+7. 测试（全部假测）：100 项全绿（含懒挂钩/配置校验/跨进程状态/场景模拟/E2E），含跨进程状态文件子进程测试/动态评分/能力过滤/10 个实践场景模拟/物理直选 E2E
 
 ## 7. 当前环境状态
 

@@ -103,3 +103,15 @@ describe("presenter：底部一行 + 链 widget", () => {
 		expect(widgets.at(-1)?.[1]).toBeUndefined();
 	});
 });
+describe("presenter：物理模型直选不显示常驻 UI", () => {
+	test("虚拟模型有 status/widget；切到物理模型后清空", () => {
+		const health = createHealth(60_000);
+		const p = createPresenter(config, health);
+		const { ctx, statuses, widgets } = makeCtx();
+		p.attach(ctx); // ctx.model = pi-chains/auto
+		expect(statuses.at(-1)?.[1]).toContain("pi-chains/auto");
+		p.setSelection({ provider: "cpa", id: "sensenova-6.9-flash" });
+		expect(statuses.at(-1)?.[1]).toBeUndefined();
+		expect(widgets.at(-1)?.[1]).toBeUndefined();
+	});
+});

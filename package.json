@@ -3,25 +3,23 @@
   "private": false,
   "version": "0.9.0",
   "type": "module",
-  "description": "pi-chains: virtual-model fallback chains + request-layer retries + TTFT watchdog + model cooling/cooldown, with single-line status and chain widget.",
+  "description": "pi-chains: virtual-model fallback chains, decoupled request-layer retries, dynamic scoring, image capability filtering, and cross-process global model degradation.",
   "keywords": [
     "pi-package",
+    "pi-extension",
+    "pi-chains",
+    "virtual-model",
+    "fallback-chain",
+    "failover",
     "retry",
     "ttft",
-    "time-to-first-token",
     "watchdog",
-    "quota",
-    "rate-limit",
-    "stall",
-    "first-token",
-    "toolkit",
-    "extension"
+    "scoring",
+    "degrade",
+    "cooldown"
   ],
   "scripts": {
-    "build": "echo 'nothing to build (jiti loads TS directly)'",
-    "check": "echo 'nothing to check'",
-    "test": "bun test test/",
-    "typecheck": "echo \"typecheck via tsconfig (see tsconfig.check.json)\""
+    "test": "bun test test/"
   },
   "pi": {
     "extensions": [
