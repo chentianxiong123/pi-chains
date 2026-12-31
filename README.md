@@ -136,10 +136,8 @@ pi install git:github.com/chentianxiong123/pi-chains
 
 > 预设只提供一组默认参数；配置里显式写出的 `scoring.*` 字段会覆盖预设（`loadConfig` 先应用预设基线再做 deep merge）。`/pi-chains` 会显示当前 strategy 及实际权重。
 
-环境变量：`PI_CHAINS_CONFIG`（覆盖配置文件路径）、`PI_CHAINS_DEBUG`（stderr 调试日志）。
+环境变量：`PI_CHAINS_CONFIG`（覆盖配置文件路径）、`PI_CHAINS_STATE`（覆盖全局状态文件路径）、`PI_CHAINS_DEBUG`（stderr 调试日志）。
 
-
-#
 ### 交互命令（`/pi-chains`）
 
 | 命令 | 作用 |
