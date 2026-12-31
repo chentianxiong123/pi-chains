@@ -20,6 +20,13 @@
 
 > 和 pi 内置 retry 的关系：插件在请求层自管重试；**建议在 `~/.pi/agent/settings.json` 把 `retry.enabled` 设为 `false`**，避免插件终局失败后内置 retry 再整轮重跑一遍。
 
+## AI 配置说明书（Skill）
+
+项目内置了给 AI 助手看的完整配置/排障手册：
+
+- `skills/pi-chains/SKILL.md`（`pi.skills` 已声明；在 pi 中可用 `/skill:pi-chains` 加载）
+- 内容覆盖：虚拟模型链配置、5 套策略预设与优先级关系、重试/首字看门狗/冷却分类、跨进程全局降级、实验性压缩模型、`/pi-chains` 交互命令、安装加载、排障清单、禁止事项
+
 ## 安装
 
 ```bash

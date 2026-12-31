@@ -24,6 +24,9 @@
   "pi": {
     "extensions": [
       "./extensions/pi-chains.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   },
   "peerDependencies": {
